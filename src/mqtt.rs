@@ -60,27 +60,18 @@ pub fn this_node() -> String {
     Ids::new(&Config::default()).node
 }
 
-/// PC name in its real spelling ("My-PC"), COMPUTERNAME is upper case.
+/// PC name (CLAUDE_NOTIFY_PCNAME overrides it, e.g. for neutral screenshots).
 fn host_name() -> String {
-    if let Ok(n) = std::env::var("CLAUDE_NOTIFY_PCNAME") {
-        if !n.trim().is_empty() {
-            return n.trim().to_string(); // e.g. for neutral screenshots
-        }
+    match std::env::var("CLAUDE_NOTIFY_PCNAME") {
+        Ok(n) if !n.trim().is_empty() => n.trim().to_string(),
+        _ => crate::platform::host_name(),
     }
-    use windows_sys::Win32::System::SystemInformation::{ComputerNameDnsHostname, GetComputerNameExW};
-    let mut buf = [0u16; 256];
-    let mut n = buf.len() as u32;
-    if unsafe { GetComputerNameExW(ComputerNameDnsHostname, buf.as_mut_ptr(), &mut n) } != 0 && n > 0 {
-        return String::from_utf16_lossy(&buf[..n as usize]);
-    }
-    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into())
 }
 
 /// Switch keys (topic names). Payloads ON/OFF.
 pub const SW_NOTIFY: &str = "notifications";
 pub const SW_WAITING: &str = "notify_waiting";
 pub const SW_DONE: &str = "notify_done";
-pub const SWITCHES: [&str; 3] = [SW_NOTIFY, SW_WAITING, SW_DONE];
 pub const NUMBER_KEY: &str = "done_after_min";
 
 /// (component, object id) of all entities.
@@ -120,7 +111,9 @@ pub fn legacy_topics(ids: &Ids) -> Vec<String> {
 }
 
 /// All retained discovery configs (topic, payload).
-pub fn discovery(ids: &Ids) -> Vec<(String, String)> {
+/// `direct`: hook-only mode – commands are sent retained and switches are
+/// optimistic, because no program listens permanently.
+pub fn discovery(ids: &Ids, direct: bool) -> Vec<(String, String)> {
     let uid = format!("claude_notify_mqtt_{}", ids.node);
     let dev_slug = format!("claude_code_{}", ids.node);
     let device = json!({
@@ -196,6 +189,8 @@ pub fn discovery(ids: &Ids) -> Vec<(String, String)> {
                 "state_on": "ON", "state_off": "OFF",
                 "entity_category": "config",
                 "icon": if key == SW_NOTIFY { "mdi:bell" } else { "mdi:bell-cog-outline" },
+                "retain": direct,
+                "optimistic": direct,
             }),
         );
     }
@@ -210,6 +205,8 @@ pub fn discovery(ids: &Ids) -> Vec<(String, String)> {
             "unit_of_measurement": "min",
             "entity_category": "config",
             "icon": "mdi:timer-outline",
+            "retain": direct,
+            "optimistic": direct,
         }),
     );
     out

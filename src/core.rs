@@ -1,0 +1,382 @@
+//! Platform-independent logic shared by the tray programs and the hook-only
+//! ("direct") mode: status machine, event decision, MQTT messages,
+//! commands from Home Assistant, automation template.
+
+use crate::config::Config;
+use crate::i18n;
+use crate::ipc::HookMsg;
+use crate::mqtt::{self, Ids};
+use crate::text;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::HashMap;
+
+/// One MQTT message to publish.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Out {
+    pub topic: String,
+    pub payload: String,
+    pub retain: bool,
+}
+
+fn out(topic: String, payload: impl Into<String>, retain: bool) -> Out {
+    Out { topic, payload: payload.into(), retain }
+}
+
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Local time "YYYY-MM-DD HH:MM:SS".
+pub fn now_text() -> String {
+    crate::platform::local_time_text()
+}
+
+fn on_off(b: bool) -> &'static str {
+    if b { "ON" } else { "OFF" }
+}
+
+/// Current status. Serializable so the hook-only mode can keep it in a file.
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Core {
+    /// MQTT value: idle | working | waiting | done
+    pub status: String,
+    pub project: String,
+    pub text: String,
+    pub session: String,
+    pub time: String,
+    pub duration_min: Option<u64>,
+    pub last_msg: String,
+    /// session id -> prompt start (unix seconds)
+    pub starts: HashMap<String, u64>,
+    /// session id -> last status
+    pub last_ev: HashMap<String, String>,
+}
+
+impl Core {
+    pub fn new() -> Core {
+        Core { status: "idle".into(), time: now_text(), ..Default::default() }
+    }
+
+    /// Attributes of status and event. `title`/`message` are ready-made,
+    /// translated texts for a push notification.
+    pub fn attrs(&self) -> serde_json::Value {
+        let word = i18n::status_word(&self.status);
+        let icon = match self.status.as_str() {
+            "done" => "✅ ",
+            "waiting" => "⏳ ",
+            _ => "",
+        };
+        let title = if self.project.is_empty() {
+            format!("{icon}Claude: {word}")
+        } else {
+            format!("{icon}{}: {word}", self.project)
+        };
+        let message = if !self.text.is_empty() {
+            self.text.clone()
+        } else {
+            match self.status.as_str() {
+                "waiting" => i18n::s_default_waiting().into(),
+                "done" => i18n::s_default_done().into(),
+                _ => String::new(),
+            }
+        };
+        json!({
+            "project": self.project,
+            "text": self.text,
+            "session": self.session,
+            "time": self.time,
+            "duration_min": self.duration_min,
+            "title": title,
+            "message": message,
+        })
+    }
+
+    pub fn status_msgs(&self, ids: &Ids) -> Vec<Out> {
+        vec![
+            out(ids.t("status"), self.status.clone(), true),
+            out(ids.t("status/attributes"), self.attrs().to_string(), true),
+        ]
+    }
+
+    /// All retained state topics (switches, number, status, last message).
+    pub fn state_msgs(&self, cfg: &Config, ids: &Ids) -> Vec<Out> {
+        let mut v = vec![
+            out(ids.t(mqtt::SW_NOTIFY), on_off(cfg.enabled), true),
+            out(ids.t(mqtt::SW_WAITING), on_off(cfg.notify_waiting), true),
+            out(ids.t(mqtt::SW_DONE), on_off(cfg.notify_done), true),
+            out(ids.t(mqtt::NUMBER_KEY), cfg.done_min.to_string(), true),
+        ];
+        v.extend(self.status_msgs(ids));
+        let last = if self.last_msg.is_empty() { i18n::s_none_yet().to_string() } else { self.last_msg.clone() };
+        v.push(out(ids.t("last_message"), last, true));
+        v
+    }
+
+    /// Everything to publish right after connecting.
+    /// `legacy`: also remove the HA device of the predecessor "claude-melder".
+    pub fn connect_msgs(&self, cfg: &Config, ids: &Ids, legacy: bool) -> Vec<Out> {
+        let mut v = vec![out(ids.avail(), "online", true)];
+        if cfg.discovery {
+            for (t, p) in mqtt::discovery(ids, cfg.direct) {
+                v.push(out(t, p, true));
+            }
+        } else {
+            for t in mqtt::discovery_removal(ids) {
+                v.push(out(t, "", true));
+            }
+        }
+        if legacy {
+            for t in mqtt::legacy_topics(ids) {
+                v.push(out(t, "", true));
+            }
+        }
+        v.extend(self.state_msgs(cfg, ids));
+        v
+    }
+
+    /// Handles a hook event. Returns the messages to publish.
+    pub fn on_hook(&mut self, m: &HookMsg, cfg: &Config, ids: &Ids) -> Vec<Out> {
+        let sid = m.session_id.clone();
+        let project = if m.cwd.is_empty() { "?".to_string() } else { text::project_name(&m.cwd) };
+        let short_sid: String = sid.chars().take(8).collect();
+        let mut v = Vec::new();
+        match m.ev.as_str() {
+            "prompt" => {
+                self.starts.insert(sid.clone(), now_secs());
+                self.set_status(&mut v, ids, "working", &project, "", &short_sid, None);
+            }
+            "notification" => {
+                // "waiting for your input" after an already reported finish: no 2nd message
+                if m.notification_type == "idle_prompt" && self.last_ev.get(&sid).map(|s| s.as_str()) == Some("done") {
+                    return v;
+                }
+                let txt = text::clean_message(&m.message);
+                let dur = self.starts.get(&sid).map(|s| now_secs().saturating_sub(*s) / 60);
+                self.set_status(&mut v, ids, "waiting", &project, &txt, &short_sid, dur);
+                if cfg.enabled && cfg.notify_waiting {
+                    v.push(self.event("waiting", ids));
+                }
+            }
+            "stop" => {
+                let txt = text::first_sentence(&m.last_assistant_message);
+                let secs = self.starts.remove(&sid).map(|s| now_secs().saturating_sub(s));
+                self.set_status(&mut v, ids, "done", &project, &txt, &short_sid, secs.map(|s| s / 60));
+                // unknown duration (program started mid-task) counts as long enough
+                let long_enough = secs.is_none_or(|s| s >= cfg.done_min as u64 * 60);
+                if cfg.enabled && cfg.notify_done && long_enough {
+                    v.push(self.event("done", ids));
+                }
+            }
+            "test-waiting" | "test-done" => {
+                // test message: always sent, ignores the switches
+                let kind = &m.ev[5..];
+                let txt = if i18n::is_de() { "Testmeldung von Claude Notify MQTT" } else { "Test message from Claude Notify MQTT" };
+                let project = if m.cwd.is_empty() { "test".to_string() } else { project };
+                self.set_status(&mut v, ids, kind, &project, txt, "test", None);
+                v.push(self.event(kind, ids));
+            }
+            _ => return v,
+        }
+        self.last_ev.insert(sid, self.status.clone());
+        if self.last_ev.len() > 200 {
+            self.last_ev.clear();
+        }
+        // forget very old prompt starts (crashed sessions)
+        let now = now_secs();
+        self.starts.retain(|_, s| now.saturating_sub(*s) < 7 * 24 * 3600);
+        v
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn set_status(&mut self, v: &mut Vec<Out>, ids: &Ids, status: &str, project: &str, txt: &str, sid: &str, dur: Option<u64>) {
+        self.status = status.into();
+        self.project = project.into();
+        self.text = txt.into();
+        self.session = sid.into();
+        self.time = now_text();
+        self.duration_min = dur;
+        v.extend(self.status_msgs(ids));
+        if status != "working" {
+            let word = i18n::status_word(status);
+            self.last_msg = if txt.is_empty() {
+                format!("{project}: {word}")
+            } else {
+                text::shorten(&format!("{project}: {word} – {txt}"), 250)
+            };
+            v.push(out(ids.t("last_message"), self.last_msg.clone(), true));
+        }
+    }
+
+    fn event(&self, kind: &str, ids: &Ids) -> Out {
+        let mut a = self.attrs();
+        a["event_type"] = json!(kind);
+        out(ids.t("event"), a.to_string(), false)
+    }
+}
+
+/// A command from Home Assistant (`<base>/<key>/set`). Changes `cfg` and
+/// returns the state echo plus clearing of a retained command, or None.
+pub fn apply_command(cfg: &mut Config, ids: &Ids, topic: &str, payload: &str) -> Option<Vec<Out>> {
+    let rest = topic.strip_prefix(&format!("{}/", ids.base))?;
+    let key = rest.strip_suffix("/set")?;
+    let p = payload.trim();
+    if p.is_empty() {
+        return None; // our own clearing of a retained command
+    }
+    let state = if key == mqtt::NUMBER_KEY {
+        let v = p.parse::<f64>().ok().filter(|v| v.is_finite())?;
+        cfg.done_min = v.round().clamp(0.0, 240.0) as u32;
+        cfg.done_min.to_string()
+    } else {
+        let on = match p.to_ascii_uppercase().as_str() {
+            "ON" | "1" | "TRUE" => true,
+            "OFF" | "0" | "FALSE" => false,
+            _ => return None,
+        };
+        match key {
+            mqtt::SW_NOTIFY => cfg.enabled = on,
+            mqtt::SW_WAITING => cfg.notify_waiting = on,
+            mqtt::SW_DONE => cfg.notify_done = on,
+            _ => return None,
+        }
+        on_off(on).to_string()
+    };
+    Some(vec![
+        out(ids.t(key), state, true),
+        // a command may have been sent retained (hook-only mode): consume it
+        out(topic.to_string(), "", true),
+    ])
+}
+
+/// State echo for a switch changed locally (menu).
+pub fn switch_msg(cfg: &Config, ids: &Ids, key: &str) -> Out {
+    let on = match key {
+        mqtt::SW_NOTIFY => cfg.enabled,
+        mqtt::SW_WAITING => cfg.notify_waiting,
+        _ => cfg.notify_done,
+    };
+    out(ids.t(key), on_off(on), true)
+}
+
+pub fn number_msg(cfg: &Config, ids: &Ids) -> Out {
+    out(ids.t(mqtt::NUMBER_KEY), cfg.done_min.to_string(), true)
+}
+
+/// Home Assistant automation template for this PC (YAML), ready to paste.
+pub fn automation_yaml(ids: &Ids) -> String {
+    let ent = format!("event.claude_code_{}_event", ids.node);
+    let (alias, desc, phone_hint) = if i18n::is_de() {
+        (
+            "Claude Code → Handy",
+            "Push, wenn Claude Code fertig ist oder auf Eingabe wartet",
+            "# notify.mobile_app_DEIN_HANDY ersetzen (Entwicklerwerkzeuge → Aktionen → \"notify.mobile_app\")",
+        )
+    } else {
+        (
+            "Claude Code → phone",
+            "Push when Claude Code is done or waiting for input",
+            "# replace notify.mobile_app_YOUR_PHONE (Developer tools → Actions → \"notify.mobile_app\")",
+        )
+    };
+    let phone = if i18n::is_de() { "notify.mobile_app_DEIN_HANDY" } else { "notify.mobile_app_YOUR_PHONE" };
+    format!(
+        "alias: {alias}\n\
+         description: {desc}\n\
+         mode: queued\n\
+         triggers:\n  \
+           - trigger: state\n    \
+             entity_id: {ent}\n    \
+             not_from: [unavailable, unknown]\n    \
+             not_to: [unavailable, unknown]\n\
+         actions:\n  \
+           {phone_hint}\n  \
+           - action: {phone}\n    \
+             data:\n      \
+               title: \"{{{{ trigger.to_state.attributes.title }}}}\"\n      \
+               message: \"{{{{ trigger.to_state.attributes.message }}}}\"\n      \
+               data:\n        \
+                 tag: \"claude-{{{{ trigger.to_state.attributes.project }}}}\"\n"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids() -> Ids {
+        Ids { node: "pc".into(), pc: "PC".into(), base: "b/pc".into(), discovery_prefix: "homeassistant".into() }
+    }
+
+    fn msg(ev: &str, sid: &str) -> HookMsg {
+        HookMsg { ev: ev.into(), session_id: sid.into(), cwd: "/x/proj".into(), ..Default::default() }
+    }
+
+    fn events(v: &[Out]) -> Vec<String> {
+        v.iter()
+            .filter(|o| o.topic == "b/pc/event")
+            .map(|o| serde_json::from_str::<serde_json::Value>(&o.payload).unwrap()["event_type"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn gating() {
+        let ids = ids();
+        let mut cfg = Config::default();
+        let mut c = Core::new();
+        // short work -> no "done" event
+        c.on_hook(&msg("prompt", "s"), &cfg, &ids);
+        assert!(events(&c.on_hook(&msg("stop", "s"), &cfg, &ids)).is_empty());
+        // unknown start -> event
+        assert_eq!(events(&c.on_hook(&msg("stop", "t"), &cfg, &ids)), ["done"]);
+        // idle prompt after done: nothing at all
+        let mut n = msg("notification", "t");
+        n.notification_type = "idle_prompt".into();
+        assert!(c.on_hook(&n, &cfg, &ids).is_empty());
+        // permission prompt -> waiting
+        n.notification_type = "permission_prompt".into();
+        assert_eq!(events(&c.on_hook(&n, &cfg, &ids)), ["waiting"]);
+        // switched off -> status yes, event no
+        cfg.enabled = false;
+        let v = c.on_hook(&n, &cfg, &ids);
+        assert!(events(&v).is_empty());
+        assert!(v.iter().any(|o| o.topic == "b/pc/status" && o.payload == "waiting"));
+        // test message ignores switches
+        assert_eq!(events(&c.on_hook(&msg("test-done", ""), &cfg, &ids)), ["done"]);
+    }
+
+    #[test]
+    fn duration_from_stored_start() {
+        let ids = ids();
+        let cfg = Config::default();
+        let mut c = Core::new();
+        c.starts.insert("s".into(), now_secs() - 300);
+        assert_eq!(events(&c.on_hook(&msg("stop", "s"), &cfg, &ids)), ["done"]);
+        assert_eq!(c.duration_min, Some(5));
+    }
+
+    #[test]
+    fn commands() {
+        let ids = ids();
+        let mut cfg = Config::default();
+        let v = apply_command(&mut cfg, &ids, "b/pc/notify_done/set", "OFF").unwrap();
+        assert!(!cfg.notify_done);
+        assert_eq!(v[0], out("b/pc/notify_done".into(), "OFF", true));
+        assert_eq!(v[1], out("b/pc/notify_done/set".into(), "", true));
+        apply_command(&mut cfg, &ids, "b/pc/done_after_min/set", "7.4").unwrap();
+        assert_eq!(cfg.done_min, 7);
+        assert!(apply_command(&mut cfg, &ids, "b/pc/notify_done/set", "").is_none());
+        assert!(apply_command(&mut cfg, &ids, "other/x/set", "ON").is_none());
+    }
+
+    #[test]
+    fn automation_mentions_entity() {
+        let y = automation_yaml(&ids());
+        assert!(y.contains("entity_id: event.claude_code_pc_event"));
+        assert!(y.contains("{{ trigger.to_state.attributes.title }}"));
+    }
+}

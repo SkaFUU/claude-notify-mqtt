@@ -1,90 +1,142 @@
 # Claude Notify MQTT
 
-Get a push notification on your phone when **Claude Code** is **done** or **waiting for your input**, sent through **MQTT** and **Home Assistant**.
+Get a push notification on your phone when **Claude Code** is **done** or **waiting for your input**. It works through **MQTT** and **Home Assistant**.
 
-Claude Notify MQTT is a small Windows tray program (a single ~1 MB `.exe`, no runtime needed). Claude Code hooks hand each event to the tray program, which publishes it to your MQTT broker. Home Assistant MQTT discovery then creates a device with sensors, an event entity and switches, so a one-step automation can send the push to your phone.
+Windows, macOS and Linux are supported. Each download is a single small program, with no runtime or installer.
 
 *Deutsche Kurzanleitung: [weiter unten](#deutsch).*
 
 ![Tray menu](docs/menu-en.png)
 
-```
-Claude Code ──hook──► claude-notify-mqtt.exe hook … ──named pipe──► tray program ──MQTT──► broker / Home Assistant ──► phone
-```
+## How it works
+
+Claude Code runs a hook for every prompt, permission question and finished answer. The hook hands the event on and exits immediately, so Claude never waits.
+
+There are two modes. You can use either one, or both.
+
+| Mode | How | Good for |
+|---|---|---|
+| **Tray program** | `hook` → local pipe/socket → tray program → MQTT | Desktop use: a tray icon and menu, switches synced live, *unavailable* in HA when it stops |
+| **Hook-only** (`direct`) | `hook` → short detached sender → MQTT | Servers, WSL, Raspberry Pi, or no tray wanted. No background program at all |
+
+In **hook-only** mode each event opens a short MQTT session in the background (≈0.2 s). That session reads switch changes made in Home Assistant and then publishes the status and the event. With `direct` enabled, the hook uses the tray program when it runs and falls back to hook-only when it doesn't.
 
 ## Features
 
 - **Events**: `waiting` (permission prompt, question) and `done` (Claude finished its turn).
-- **On/off from both sides**: toggle notifications, the event types and the minimum duration in the tray menu or in Home Assistant. Both sides stay in sync.
-- **"Done" only after X minutes of work**, so quick answers don't buzz your phone. Default is 2 minutes.
-- **Home Assistant discovery**, on by default and switchable. The device *Claude Code (&lt;PC&gt;)* appears automatically. It goes to *unavailable* when the program stops (last will).
-- **Plain MQTT** works too. Turn discovery off and use the topics directly (Node-RED, ioBroker, openHAB, …).
-- **Never blocks Claude.** The hook always exits with code 0 within ~0.9 s. If the tray program isn't running, it exits immediately.
-- **Privacy**: only the project name (git repo or folder name) and the first sentence of Claude's last answer are sent. Markdown and code are stripped, paths are reduced to file names, and the text is cut at 120 characters. Your prompts, file contents and full paths are never sent. The password is stored encrypted with Windows DPAPI.
-- English and German UI, following the Windows display language.
+- **On/off from both sides**: the tray menu and Home Assistant switches control notifications, event types and the minimum duration.
+- **"Done" only after X minutes of work**, so quick answers don't buzz your phone. Default: 2 minutes.
+- **Home Assistant discovery** (on by default, switchable). A device *Claude Code (&lt;PC&gt;)* appears with sensors, an event entity, switches and a number. Plain MQTT works too (Node-RED, ioBroker, openHAB …).
+- **Ready-made automation**: the tray menu copies a Home Assistant automation for this PC (*Info / topics → Copy HA automation*). The command `claude-notify-mqtt automation` prints it.
+- **Test notification** from the menu or with `claude-notify-mqtt test`.
+- **Privacy**: only the project name (git repo or folder name) and the first sentence of Claude's last answer are sent. Markdown and code are stripped, paths are cut down to file names, and the text is limited to 120 characters. Prompts, file contents and full paths are never sent.
+- **Password storage**: on Windows it is encrypted with DPAPI. On macOS/Linux the settings file is readable only by you (mode 0600).
+- English and German UI, following the system language.
 
 ## Install
 
-1. Download `claude-notify-mqtt.exe` from [Releases](https://github.com/SkaFUU/claude-notify-mqtt/releases). Put it somewhere permanent, e.g. `%LOCALAPPDATA%\Programs\claude-notify-mqtt\`.
-2. Register the Claude Code hooks. Run in PowerShell from that folder:
+Download your file from [Releases](https://github.com/SkaFUU/claude-notify-mqtt/releases):
+
+| System | File |
+|---|---|
+| Windows 10/11 | `claude-notify-mqtt-windows-x64.exe` |
+| macOS (Apple Silicon + Intel) | `claude-notify-mqtt-macos-universal.tar.gz` |
+| Linux desktop (x64 / arm64) | `claude-notify-mqtt-linux-<arch>-tray.tar.gz` (needs GTK 3 + libayatana-appindicator) |
+| Linux server, WSL, Raspberry Pi | `claude-notify-mqtt-linux-<arch>-cli.tar.gz` (hook-only, no GUI libraries) |
+
+### Windows
+
+1. Put the exe somewhere permanent, e.g. `%LOCALAPPDATA%\Programs\claude-notify-mqtt\claude-notify-mqtt.exe`.
+2. Register the hooks. In PowerShell, from that folder:
    ```powershell
    Start-Process .\claude-notify-mqtt.exe -ArgumentList install-hooks -Wait -NoNewWindow -RedirectStandardOutput "$env:TEMP\hooks.txt"; Get-Content "$env:TEMP\hooks.txt"
    ```
-   This adds `UserPromptSubmit`, `Notification` and `Stop` hooks to `%USERPROFILE%\.claude\settings.json`:
-   - It makes a backup first.
-   - It keeps all your existing settings and hooks.
-   - It prints the file before and after the change.
-
-   Hooks take effect in **new** Claude Code sessions. That applies to the terminal, the VS Code extension and the desktop app, as long as they run locally on this PC.
-3. Start `claude-notify-mqtt.exe`. The settings window opens on first start. Enter your broker and MQTT login.
+3. Start the exe. The settings window opens on first start: enter your broker and your MQTT login.
 4. Optional: tick **Start with Windows** in the tray menu.
-
-Building from source needs Rust. `.\install.ps1 -Hooks` builds the program, copies it to `%LOCALAPPDATA%\Programs\claude-notify-mqtt`, registers the hooks and starts it. To remove the hooks again, run `claude-notify-mqtt.exe uninstall-hooks` the same way as in step 2.
-
-### Home Assistant side
-
-You need the **Mosquitto broker** add-on and the **MQTT** integration. Discovery is on by default in Home Assistant. Create a Home Assistant user for MQTT (e.g. `claude`) and enter it in the settings.
 
 ![Settings](docs/settings-en.png)
 
-| Setting | Default |
-|---|---|
-| Broker | `homeassistant.local`, port `1883` (TLS usually `8883`, certificate checked against the Windows store) |
-| Topic base | `claude_notify_mqtt/<pc>` |
-| Home Assistant discovery | on, prefix `homeassistant` |
+### macOS / Linux
 
-The settings are stored in `%APPDATA%\claude-notify-mqtt\config.json`.
+```sh
+mkdir -p ~/.local/bin && tar -xzf claude-notify-mqtt-*.tar.gz -C ~/.local/bin
+claude-notify-mqtt install-hooks
+claude-notify-mqtt config set host=homeassistant.local user=claude
+printf '%s' 'your-mqtt-password' | claude-notify-mqtt config password
+claude-notify-mqtt test            # sends a test notification
+```
 
-## Entities (discovery)
+That is all you need for **hook-only** mode (`direct=true` is the default on macOS/Linux).
 
-`<pc>` is your computer name in lower case, e.g. `mypc`.
+For the **tray program**, start `claude-notify-mqtt` without arguments. Then tick *Start at login* in its menu. *Open settings file …* opens the settings in your editor, and changes are applied automatically.
+
+On macOS the downloaded file may be blocked by Gatekeeper. Allow it once with `xattr -d com.apple.quarantine ~/.local/bin/claude-notify-mqtt`.
+
+### About the hooks
+
+`install-hooks` adds `UserPromptSubmit`, `Notification` and `Stop` hooks to `~/.claude/settings.json`:
+- It makes a backup first.
+- It keeps your other settings and hooks.
+- It prints the file before and after.
+
+The hooks use the exec form (path of the program + `args`), so no shell is involved. That needs a recent Claude Code; tested with 2.1.330. Hooks take effect in **new** Claude Code sessions: in the terminal, the IDE extensions and the desktop app, as long as Claude runs locally. To remove them, run `claude-notify-mqtt uninstall-hooks`.
+
+## Settings
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host`, `port` | `homeassistant.local`, `1883` | MQTT broker |
+| `user`, `password` | – | MQTT login (use `config password`, reads stdin) |
+| `tls` | `false` | TLS (port usually `8883`); the certificate is checked against the system store |
+| `topic_base` | `claude_notify_mqtt/<pc>` | base of all topics |
+| `discovery`, `discovery_prefix` | `true`, `homeassistant` | Home Assistant discovery |
+| `direct` | Windows `false`, else `true` | hook-only mode when no tray program runs |
+| `notifications`, `notify_waiting`, `notify_done`, `done_min` | `true`, `true`, `true`, `2` | the switches (also in menu and HA) |
+
+Ways to change them:
+- **Windows**: the settings window.
+- **Everywhere**: `claude-notify-mqtt config set key=value …`.
+- **Directly in the file**, shown by `claude-notify-mqtt config path`:
+  - Windows `%APPDATA%\claude-notify-mqtt\config.json`
+  - macOS `~/Library/Application Support/claude-notify-mqtt/config.json`
+  - Linux `~/.config/claude-notify-mqtt/config.json`
+
+## Home Assistant
+
+You need the **Mosquitto broker** add-on and the **MQTT** integration. Create a Home Assistant user for MQTT (e.g. `claude`).
+
+### Entities
+
+`<pc>` is the computer name in lower case.
 
 | Entity | Content |
 |---|---|
-| `sensor.claude_code_<pc>_status` | `idle` / `working` / `waiting` / `done`. Attributes: `project`, `text`, `session`, `time`, `duration_min`, `title`, `message` |
+| `sensor.claude_code_<pc>_status` | `idle` / `working` / `waiting` / `done`; attributes `project`, `text`, `session`, `time`, `duration_min`, `title`, `message` |
 | `sensor.claude_code_<pc>_last_message` | e.g. `my-project: waiting – Claude needs your permission to use Bash` |
 | `event.claude_code_<pc>_event` | event types `waiting`, `done`, same attributes |
 | `switch.claude_code_<pc>_notifications` | master on/off |
-| `switch.claude_code_<pc>_notify_waiting` | report `waiting` |
-| `switch.claude_code_<pc>_notify_done` | report `done` |
-| `number.claude_code_<pc>_done_after_min` | minimum working minutes before `done` is reported (0–240) |
+| `switch.claude_code_<pc>_notify_waiting` / `_notify_done` | which events are reported |
+| `number.claude_code_<pc>_done_after_min` | minimum working minutes before `done` (0–240) |
 
-The **event** fires only when all of these are true:
-- Notifications are on.
-- The event type is enabled.
-- For `done`, the minimum duration was reached.
+The **event** fires only when all three hold:
+- notifications are on
+- the event type is enabled
+- for `done`, the minimum duration is reached
 
 The status sensor always updates.
 
-Two special cases:
-- If the program was started in the middle of a task, the duration is unknown. That counts as long enough.
-- Claude's idle reminder ("waiting for your input" after 60 s) is not reported again after a `done`.
+Special cases:
+- An unknown duration counts as long enough. This happens when the program started during a task.
+- Claude's idle reminder after a `done` is not reported again.
 
-`title` and `message` are ready-made texts for the notification, translated to the UI language. Example: title `✅ my-project: done`, message `All tests pass.`
+`title` and `message` are ready-made, translated texts, e.g. title `✅ my-project: done`, message `All tests pass.`
 
-## Phone notification (automation)
+### Automation (phone notification)
 
-*Settings → Automations → Create → ⋮ → Edit in YAML*. Paste the following and replace `mobile_app_my_phone` with your phone. Find the name under *Developer tools → Actions* by typing `notify.mobile_app`. Also replace `mypc` with your computer name.
+The easiest way: in the tray menu choose **Info / topics → Copy HA automation (template)**, or run `claude-notify-mqtt automation`. Then in Home Assistant:
+1. Go to *Settings → Automations → Create → ⋮ → Edit in YAML*.
+2. Paste the template.
+3. Replace `notify.mobile_app_YOUR_PHONE` with your phone. You find its name under *Developer tools → Actions* when you type `notify.mobile_app`.
 
 ```yaml
 alias: Claude Code → phone
@@ -95,7 +147,7 @@ triggers:
     not_from: [unavailable, unknown]
     not_to: [unavailable, unknown]
 actions:
-  - action: notify.mobile_app_my_phone
+  - action: notify.mobile_app_YOUR_PHONE
     data:
       title: "{{ trigger.to_state.attributes.title }}"
       message: "{{ trigger.to_state.attributes.message }}"
@@ -103,58 +155,64 @@ actions:
         tag: "claude-{{ trigger.to_state.attributes.project }}"
 ```
 
-`tag` replaces an older notification of the same project. To react only to one type, add a condition on `trigger.to_state.attributes.event_type` (`waiting` or `done`).
+`tag` makes a newer notification of the same project replace the older one.
 
 ## MQTT topics
-
-The topic base defaults to `claude_notify_mqtt/<pc>`. The tray menu shows the active topics under *Info / topics* and can copy them to the clipboard.
 
 ![Info menu](docs/info-en.png)
 
 | Topic | Payload | Retained |
 |---|---|---|
-| `<base>/availability` | `online` / `offline` (last will) | yes |
+| `<base>/availability` | `online` / `offline` (last will of the tray program) | yes |
 | `<base>/status` | `idle` / `working` / `waiting` / `done` | yes |
 | `<base>/status/attributes` | JSON: `project`, `text`, `session`, `time`, `duration_min`, `title`, `message` | yes |
 | `<base>/last_message` | text | yes |
 | `<base>/event` | JSON like the attributes plus `event_type` (`waiting` / `done`) | no |
 | `<base>/notifications`, `<base>/notify_waiting`, `<base>/notify_done` | `ON` / `OFF` | yes |
 | `<base>/done_after_min` | minutes | yes |
-| `<base>/<switch or done_after_min>/set` | commands to the program (`ON`/`OFF`, number) | – |
+| `<base>/<switch or done_after_min>/set` | commands (`ON`/`OFF`, number). Retained commands are applied once and then cleared. | – |
+
+In hook-only mode Home Assistant sends the commands retained and shows the switches optimistically. The commands are applied on the next event.
 
 ## Command line
 
 ```
-claude-notify-mqtt.exe                       tray program
-claude-notify-mqtt.exe hook <prompt|notification|stop>   used by Claude Code (reads hook JSON from stdin)
-claude-notify-mqtt.exe install-hooks [settings.json]
-claude-notify-mqtt.exe uninstall-hooks [settings.json]
-claude-notify-mqtt.exe quit                  stop the running tray program cleanly
+claude-notify-mqtt                          start the tray program
+claude-notify-mqtt install-hooks [file]     register the hooks in ~/.claude/settings.json
+claude-notify-mqtt uninstall-hooks [file]   remove them again
+claude-notify-mqtt config show|path         show the settings / the settings file
+claude-notify-mqtt config set key=value …   change settings
+claude-notify-mqtt config password          read the MQTT password from stdin
+claude-notify-mqtt test [waiting|done]      send a test notification (ignores the switches)
+claude-notify-mqtt automation               print the Home Assistant automation template
+claude-notify-mqtt quit                     end a running tray program cleanly
+claude-notify-mqtt hook <prompt|notification|stop>   used by Claude Code (hook JSON on stdin)
 ```
 
-The hooks use the exec form (`command` = path of the exe, `args` = `["hook","stop"]`, …), so no shell is involved. This needs a recent Claude Code; tested with 2.1.330.
+On Windows the exe has no console of its own. In PowerShell, use `Start-Process … -Wait -NoNewWindow -RedirectStandardOutput <file>` as in the install step, or run it from `cmd`.
 
-## Platforms
+## Platform status
 
-Windows 10/11 for now. macOS/Linux are planned, both a tray version and a "hook-only" mode without a background program.
+- **Windows**: tested manually, with real Claude Code sessions and a test broker.
+- **macOS and Linux**: every release is built and tested in [GitHub Actions](.github/workflows/build.yml): unit tests, hook-only mode and the tray program against a local test broker. Feedback from real desktops is welcome.
 
 ## Development
 
-```powershell
-cargo test --bin claude-notify-mqtt          # unit tests
-cargo run --example testbroker               # local test broker on 127.0.0.1:18830 (test/test123), prints every message
-cargo run --example mqttpub -- <topic> <payload>   # simulate Home Assistant commands
+```sh
+cargo test --bin claude-notify-mqtt                 # unit tests
+cargo run --example testbroker                      # test broker on 127.0.0.1:18830 (test/test123), prints every message
+cargo run --example mqttpub -- <topic> <payload> [port] [r]   # simulate Home Assistant ("r" = retained)
+cargo build --release --no-default-features         # hook-only build without tray (no GUI libraries)
+ci/smoke.sh <binary> <testbroker> [tray]            # smoke test (Linux/macOS)
 ```
 
-Environment variables for a separate test instance:
-- `CLAUDE_NOTIFY_INSTANCE=test`: own pipe, mutex and topics.
-- `CLAUDE_NOTIFY_DIR=<dir>`: own config file.
-- `CLAUDE_NOTIFY_LANG=en|de`: force the UI language.
+Environment variables:
+- `CLAUDE_NOTIFY_INSTANCE=test` gives a separate test instance (pipe/socket, topics).
+- `CLAUDE_NOTIFY_DIR=<dir>` uses its own settings and state.
+- `CLAUDE_NOTIFY_LANG=en|de` forces the language.
+- `CLAUDE_NOTIFY_PCNAME=…` overrides the PC name.
 
-For screenshots (no input, no focus change):
-- `CLAUDE_NOTIFY_DEVMENU=x,y[,n]` shows the menu.
-- `CLAUDE_NOTIFY_DEVSETTINGS=1` shows the settings window.
-- `CLAUDE_NOTIFY_PCNAME=MyPC` sets a neutral PC name.
+Windows screenshots without input: `CLAUDE_NOTIFY_DEVMENU=x,y[,n]`, `CLAUDE_NOTIFY_DEVSETTINGS=1`.
 
 ## License
 
@@ -167,32 +225,32 @@ MIT. This is a community project, not affiliated with Anthropic.
 
 ![Menü](docs/menu-de.png)
 
-Push aufs Handy, wenn **Claude Code fertig ist** oder **auf deine Eingabe wartet**, über **MQTT** und **Home Assistant**. Das Programm ist ein kleines Taskleisten-Programm für Windows: eine einzige exe, Oberfläche auf Deutsch.
+Mit diesem Programm bekommst du eine Push-Nachricht aufs Handy, wenn **Claude Code fertig ist** oder **auf deine Eingabe wartet**. Es läuft über **MQTT** und **Home Assistant**, unter Windows, macOS und Linux. Die Oberfläche ist auf Deutsch, sobald das System auf Deutsch eingestellt ist.
 
-**Installation**
-1. Die exe von [Releases](https://github.com/SkaFUU/claude-notify-mqtt/releases) laden und z. B. nach `%LOCALAPPDATA%\Programs\claude-notify-mqtt\` legen.
-2. Hooks eintragen. Dazu in PowerShell im exe-Ordner den Befehl `install-hooks` ausführen, siehe Schritt 2 oben:
-   - Vorher wird eine Sicherung angelegt.
-   - Bestehende Einträge bleiben erhalten.
-   - Die Hooks gelten ab der nächsten Claude-Sitzung: im Terminal, in VS Code und in der Desktop-App, sofern Claude lokal auf diesem PC läuft.
-3. exe starten. Im Einstellungsfenster Broker und MQTT-Benutzer eintragen. Das Passwort wird mit Windows DPAPI verschlüsselt gespeichert.
-4. Optional im Menü **Mit Windows starten** anhaken.
+**Zwei Betriebsarten**
+- **Taskleisten-Programm**: mit Symbol und Menü. Die Schalter wirken in beide Richtungen, also im Menü und in Home Assistant. Ist das Programm beendet, zeigt Home Assistant „nicht verfügbar“.
+- **Ohne Hintergrundprogramm** (`direct`): Bei jedem Ereignis sendet ein kurzer Hintergrundprozess die Meldung selbst. Das passt für Server, WSL und den Raspberry Pi. Schalter aus Home Assistant werden beim nächsten Ereignis übernommen.
 
-**In Home Assistant** erscheint das Gerät *Claude Code (&lt;PC&gt;)* automatisch, falls Discovery an ist (Standard):
-- Status
-- Letzte Meldung
-- Ereignis
-- die Schalter Benachrichtigungen, Meldung bei wartet und Meldung bei fertig
-- die Zahl „fertig ab Minuten“
+**Installation unter Windows**
+1. `claude-notify-mqtt-windows-x64.exe` herunterladen und z. B. nach `%LOCALAPPDATA%\Programs\claude-notify-mqtt\` legen.
+2. Hooks eintragen: den PowerShell-Befehl aus dem englischen Abschnitt oben ausführen. Vorher wird eine Sicherung angelegt, bestehende Einträge bleiben erhalten.
+3. Das Programm starten. Im Einstellungsfenster Broker und MQTT-Benutzer eintragen. Das Passwort wird mit DPAPI verschlüsselt gespeichert.
+4. Optional „Mit Windows starten“ anhaken.
 
-Die Schalter wirken in beide Richtungen, also im Menü und in HA. Ist alles aus, kommt kein Ereignis, der Status läuft aber weiter. Wird das Programm beendet, steht das Gerät auf „nicht verfügbar“.
+**Installation unter macOS/Linux**: wie oben im englischen Abschnitt, mit `install-hooks`, `config set …` und `config password`.
 
-**Automatisierung**: Die YAML oben einfügen und `mobile_app_my_phone` sowie `mypc` anpassen. `title` und `message` kommen schon fertig auf Deutsch, z. B. „✅ mein-projekt: fertig“. Die MQTT-Werte selbst sind sprachunabhängig englisch (`waiting` / `done`), damit Automatisierungen in jeder Sprache gleich funktionieren.
+**Automatisierung**: Im Menü *Info / Topics → HA-Automatisierung kopieren (Vorlage)* wählen, oder `claude-notify-mqtt automation` ausführen. Dann in Home Assistant:
+1. *Automatisierung erstellen → ⋮ → In YAML bearbeiten* öffnen.
+2. Die Vorlage einfügen.
+3. `notify.mobile_app_DEIN_HANDY` durch dein Handy ersetzen.
 
-**Datenschutz**: Übertragen werden nur der Projektname und der erste Satz von Claudes letzter Antwort, ohne Markdown und Code, Pfade gekürzt auf den Dateinamen, höchstens 120 Zeichen. Keine Prompts, keine Dateiinhalte, keine Pfade, kein Passwort im Klartext.
+Titel und Text kommen schon fertig auf Deutsch, z. B. „✅ mein-projekt: fertig“. Die MQTT-Werte selbst sind englisch (`waiting` / `done`), damit Automatisierungen in jeder Sprache gleich funktionieren.
+
+**Testen**: im Menü *Testmeldung senden* wählen oder `claude-notify-mqtt test` ausführen.
+
+**Datenschutz**: Übertragen werden nur der Projektname und der erste Satz von Claudes letzter Antwort. Markdown und Code werden entfernt, Pfade auf den Dateinamen gekürzt, der Text auf höchstens 120 Zeichen begrenzt. Keine Prompts, keine Dateiinhalte, keine Pfade.
 
 **Umstieg von „Claude-Melder“ (0.1.0)**:
-- Die Einstellungen werden automatisch übernommen.
+- Die Einstellungen werden übernommen.
 - `install-hooks` ersetzt die alten Hook-Einträge.
-- Das alte HA-Gerät wird beim ersten Verbinden entfernt.
-- Die Entitäten und Werte heißen jetzt englisch, also `event.claude_code_<pc>_event` und `waiting`/`done`. Bestehende Automatisierungen deshalb anpassen.
+- Das alte Gerät in Home Assistant wird entfernt.

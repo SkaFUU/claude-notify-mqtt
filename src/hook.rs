@@ -49,6 +49,36 @@ pub fn run(ev: &str) -> ! {
         notification_type: s("notification_type"),
         last_assistant_message: last,
     };
-    ipc::send(&msg, start + Duration::from_millis(800));
+    if !ipc::send(&msg, start + Duration::from_millis(600)) {
+        // no tray program: hook-only mode sends by itself, in a detached
+        // process so Claude does not wait for the MQTT round trip
+        let cfg = crate::config::load();
+        if cfg.direct {
+            if let Some(arg) = encode(&msg) {
+                crate::platform::spawn_detached(&["direct", &arg]);
+            }
+        }
+    }
     std::process::exit(0);
+}
+
+/// HookMsg as one command-line argument (base64 of the JSON).
+pub fn encode(msg: &HookMsg) -> Option<String> {
+    use base64::Engine;
+    let mut m = msg.clone();
+    // keep the command line short (Windows limit 32k chars)
+    if m.last_assistant_message.len() > 4000 {
+        m.last_assistant_message = crate::text::first_sentence(&m.last_assistant_message);
+    }
+    if !m.last_assistant_message.is_empty() {
+        m.transcript_path.clear(); // only needed as fallback for old Claude Code
+    }
+    let j = serde_json::to_vec(&m).ok()?;
+    Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(j))
+}
+
+pub fn decode(arg: &str) -> Option<HookMsg> {
+    use base64::Engine;
+    let b = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(arg.trim()).ok()?;
+    serde_json::from_slice(&b).ok()
 }

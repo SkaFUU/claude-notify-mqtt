@@ -1,19 +1,38 @@
 [package]
 name = "claude-notify-mqtt"
-version = "0.2.0"
+version = "0.3.0"
 description = "Claude Code notifications (done / waiting for input) via MQTT, with Home Assistant discovery"
 license = "MIT"
 repository = "https://github.com/SkaFUU/claude-notify-mqtt"
 edition = "2024"
+
+[features]
+default = ["tray"]
+# tray program; without it the binary only has the hook-only mode + CLI (servers, WSL, Raspberry Pi)
+tray = ["dep:tray-icon", "dep:tao", "dep:arboard"]
 
 [dependencies]
 base64 = "0.23.1"
 rumqttc = { version = "0.25.1", default-features = false, features = ["use-native-tls"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
-tray-icon = { version = "0.26.1", default-features = false }
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Pipes", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_Security", "Win32_Security_Cryptography", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_UI_Controls", "Win32_System_SystemInformation", "Win32_System_Memory", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_System_DataExchange", "Win32_Globalization"] }
+
+[target.'cfg(windows)'.dependencies]
+tray-icon = { version = "0.26.1", default-features = false, optional = true }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Pipes", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_Security", "Win32_Security_Cryptography", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_UI_Controls", "Win32_System_SystemInformation", "Win32_System_Memory", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_System_DataExchange", "Win32_Globalization", "Win32_System_Console"] }
 winreg = "0.56.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tray-icon = { version = "0.26.1", default-features = false, optional = true }
+tao = { version = "0.37", optional = true }
+arboard = { version = "3.7", optional = true, default-features = false }
+libc = "0.2"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+tray-icon = { version = "0.26.1", optional = true }
+tao = { version = "0.37", optional = true }
+arboard = { version = "3.7", optional = true, default-features = false }
+libc = "0.2"
 
 [dev-dependencies]
 rumqttd = "0.20.0"
@@ -26,4 +45,3 @@ lto = true
 codegen-units = 1
 strip = true
 opt-level = "s"
-

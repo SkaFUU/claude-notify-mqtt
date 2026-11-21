@@ -1,5 +1,6 @@
 //! Publish one message to the local test broker (simulates Home Assistant).
-//!   cargo run --example mqttpub -- <topic> <payload> [port]
+//!   cargo run --example mqttpub -- <topic> <payload> [port] [r]
+//! "r" = retained (like Home Assistant in hook-only mode)
 
 use rumqttc::{Client, Event, MqttOptions, Outgoing, QoS};
 use std::time::Duration;
@@ -11,7 +12,8 @@ fn main() {
     let mut o = MqttOptions::new("pub", "127.0.0.1", port);
     o.set_credentials("mon", "mon");
     let (client, mut conn) = Client::new(o, 10);
-    client.publish(topic, QoS::AtLeastOnce, false, payload.into_bytes()).unwrap();
+    let retain = a.get(4).is_some_and(|r| r == "r");
+    client.publish(topic, QoS::AtLeastOnce, retain, payload.into_bytes()).unwrap();
     client.disconnect().unwrap();
     for ev in conn.iter() {
         match ev {

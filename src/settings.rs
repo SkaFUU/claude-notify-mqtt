@@ -10,17 +10,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-pub struct Saved {
-    pub host: String,
-    pub port: u16,
-    pub user: String,
-    /// None = unchanged
-    pub password: Option<String>,
-    pub tls: bool,
-    pub topic_base: String,
-    pub discovery: bool,
-    pub discovery_prefix: String,
-}
+use crate::tray::ConnSettings as Saved;
 
 static HWND_SETTINGS: AtomicIsize = AtomicIsize::new(0);
 static FONT: AtomicIsize = AtomicIsize::new(0);
@@ -34,6 +24,7 @@ const ID_INFO: i32 = 106;
 const ID_TOPIC: i32 = 107;
 const ID_DISC: i32 = 108;
 const ID_PREFIX: i32 = 109;
+const ID_DIRECT: i32 = 110;
 const EM_SETCUEBANNER: u32 = 0x1501;
 
 thread_local! {
@@ -90,7 +81,7 @@ pub fn open(cfg: &Config, info: &str, activate: bool, on_save: impl Fn(Saved) + 
 
         let dpi = GetDpiForSystem().max(96) as i32;
         let sc = |v: i32| v * dpi / 96;
-        let (cw, ch) = (sc(420), sc(366));
+        let (cw, ch) = (sc(420), sc(398));
         let style = WS_CAPTION | WS_SYSMENU;
         let mut r = RECT { left: 0, top: 0, right: cw, bottom: ch };
         AdjustWindowRectExForDpi(&mut r, style, 0, WS_EX_CONTROLPARENT, dpi as u32);
@@ -175,7 +166,7 @@ pub fn open(cfg: &Config, info: &str, activate: bool, on_save: impl Fn(Saved) + 
         edit(ID_USER, &cfg.user, 0, 80, 260);
         label(i18n::d_password(), 112);
         let e_pass = edit(ID_PASS, "", es_password, 112, 260);
-        if !cfg.password_dpapi.is_empty() {
+        if cfg.has_password() {
             cue(e_pass, i18n::d_pw_saved());
         }
         check(ID_TLS, i18n::d_tls(), cfg.tls, 144);
@@ -185,7 +176,9 @@ pub fn open(cfg: &Config, info: &str, activate: bool, on_save: impl Fn(Saved) + 
         check(ID_DISC, i18n::d_discovery(), cfg.discovery, 210);
         label(i18n::d_disc_prefix(), 240);
         edit(ID_PREFIX, &cfg.discovery_prefix, 0, 240, 260);
-        ctl("STATIC", "", 0, 0, ID_INFO, 14, 276, 392, 40);
+        let d = ctl("BUTTON", i18n::d_direct(), WS_TABSTOP | BS_AUTOCHECKBOX as u32, 0, ID_DIRECT, 14, 274, 394, 22);
+        SendMessageW(d, BM_SETCHECK, if cfg.direct { 1 } else { 0 }, 0);
+        ctl("STATIC", "", 0, 0, ID_INFO, 14, 308, 392, 40);
         ctl(
             "BUTTON",
             i18n::d_save(),
@@ -193,11 +186,11 @@ pub fn open(cfg: &Config, info: &str, activate: bool, on_save: impl Fn(Saved) + 
             0,
             IDOK as i32,
             216,
-            324,
+            356,
             92,
             28,
         );
-        ctl("BUTTON", i18n::d_cancel(), WS_TABSTOP | BS_PUSHBUTTON as u32, 0, IDCANCEL as i32, 316, 324, 92, 28);
+        ctl("BUTTON", i18n::d_cancel(), WS_TABSTOP | BS_PUSHBUTTON as u32, 0, IDCANCEL as i32, 316, 356, 92, 28);
         set_info(info);
 
         if !activate {
@@ -262,6 +255,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         topic_base: topic,
                         discovery,
                         discovery_prefix: if prefix.is_empty() { "homeassistant".into() } else { prefix },
+                        direct: SendMessageW(GetDlgItem(h, ID_DIRECT), BM_GETCHECK, 0, 0) == 1,
                     };
                     ON_SAVE.with(|c| {
                         if let Some(f) = c.borrow().as_ref() {

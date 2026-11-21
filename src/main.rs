@@ -1,52 +1,193 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
+// the build without tray program leaves menu texts etc. unused
+#![cfg_attr(not(feature = "tray"), allow(dead_code, unused_imports))]
 //! Claude Notify MQTT: reports Claude Code events (done / waiting for input)
-//! via MQTT to Home Assistant.
+//! via MQTT, with optional Home Assistant discovery.
 //!
-//!   claude-notify-mqtt.exe                      tray program
-//!   claude-notify-mqtt.exe hook <stop|notification|prompt>   Claude Code hook
-//!   claude-notify-mqtt.exe install-hooks|uninstall-hooks [settings.json]
-//!   claude-notify-mqtt.exe quit                 ends a running tray program cleanly
+//!   claude-notify-mqtt                       tray program
+//!   claude-notify-mqtt hook <prompt|notification|stop>   Claude Code hook (stdin: hook JSON)
+//!   claude-notify-mqtt install-hooks|uninstall-hooks [settings.json]
+//!   claude-notify-mqtt test [waiting|done]   send a test notification
+//!   claude-notify-mqtt automation            print the Home Assistant automation template
+//!   claude-notify-mqtt config [show|path|set key=value …|password]
+//!   claude-notify-mqtt quit                  end a running tray program cleanly
 
-mod app;
 mod config;
+mod core;
+mod direct;
 mod hook;
 mod hooks_install;
 mod i18n;
+#[cfg(feature = "tray")]
 mod icons;
 mod ipc;
 mod mqtt;
+mod platform;
+#[cfg(all(windows, feature = "tray"))]
 mod settings;
 mod text;
+#[cfg(feature = "tray")]
+mod tray;
+#[cfg(all(unix, feature = "tray"))]
+mod tray_unix;
+#[cfg(all(windows, feature = "tray"))]
+mod tray_win;
+
+pub const APP_NAME: &str = "Claude Notify MQTT";
+
+use std::time::{Duration, Instant};
+
+const HELP: &str = "\
+claude-notify-mqtt – Claude Code notifications via MQTT / Home Assistant
+
+usage:
+  claude-notify-mqtt                          start the tray program
+  claude-notify-mqtt install-hooks [file]     register the hooks in ~/.claude/settings.json
+  claude-notify-mqtt uninstall-hooks [file]   remove them again
+  claude-notify-mqtt config show|path         show the settings / settings file
+  claude-notify-mqtt config set key=value …   e.g. host=192.168.1.10 user=claude direct=true
+  claude-notify-mqtt config password          read the MQTT password from stdin
+  claude-notify-mqtt test [waiting|done]      send a test notification
+  claude-notify-mqtt automation               print a Home Assistant automation template
+  claude-notify-mqtt quit                     end a running tray program
+  claude-notify-mqtt hook <prompt|notification|stop>   (used by Claude Code)
+
+keys for config set: host port user password tls topic_base discovery
+  discovery_prefix direct notifications notify_waiting notify_done done_min
+";
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    match args.get(1).map(|s| s.as_str()) {
-        Some("hook") => hook::run(args.get(2).map(|s| s.as_str()).unwrap_or("")),
-        Some("install-hooks") => std::process::exit(hooks_install::run(true, args.get(2).map(|s| s.as_str()))),
-        Some("uninstall-hooks") => std::process::exit(hooks_install::run(false, args.get(2).map(|s| s.as_str()))),
-        Some("quit") => {
-            std::process::exit(if app::quit_running() { 0 } else { 1 });
+    let a = |i: usize| args.get(i).map(|s| s.as_str());
+    match a(1) {
+        Some("hook") => hook::run(a(2).unwrap_or("")),
+        Some("direct") => {
+            // started detached by the hook (hook-only mode)
+            if let Some(m) = a(2).and_then(hook::decode) {
+                let _ = direct::run(m);
+            }
         }
-        Some("--version") => {
+        Some(cmd) => {
+            platform::attach_console();
+            std::process::exit(cli(cmd, &args[2..]));
+        }
+        None => run_tray(),
+    }
+}
+
+#[cfg(all(windows, feature = "tray"))]
+fn run_tray() {
+    tray_win::run();
+}
+
+#[cfg(all(unix, feature = "tray"))]
+fn run_tray() {
+    tray_unix::run();
+}
+
+#[cfg(not(feature = "tray"))]
+fn run_tray() {
+    platform::attach_console();
+    print!("{HELP}");
+    println!("\n(built without tray program – hook-only mode: set direct=true)");
+}
+
+fn cli(cmd: &str, rest: &[String]) -> i32 {
+    match cmd {
+        "install-hooks" => hooks_install::run(true, rest.first().map(|s| s.as_str())),
+        "uninstall-hooks" => hooks_install::run(false, rest.first().map(|s| s.as_str())),
+        "quit" => quit(),
+        "test" => test(rest.first().map(|s| s.as_str()).unwrap_or("done")),
+        "automation" => {
+            let cfg = config::load();
+            print!("{}", core::automation_yaml(&mqtt::Ids::new(&cfg)));
+            0
+        }
+        "config" => config_cmd(rest),
+        "--version" | "-V" | "version" => {
             println!("claude-notify-mqtt {}", env!("CARGO_PKG_VERSION"));
+            0
+        }
+        "--help" | "-h" | "help" => {
+            print!("{HELP}");
+            0
         }
         _ => {
-            if !single_instance() {
-                return;
-            }
-            app::run();
+            eprint!("unknown command: {cmd}\n\n{HELP}");
+            2
         }
     }
 }
 
-/// Only one tray program per user (and test instance).
-fn single_instance() -> bool {
-    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
-    use windows_sys::Win32::System::Threading::CreateMutexW;
-    let name: Vec<u16> = format!("Local\\claude-notify-mqtt{}", ipc::instance_suffix())
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
-    let h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-    !h.is_null() && unsafe { GetLastError() } != ERROR_ALREADY_EXISTS
+fn quit() -> i32 {
+    #[cfg(all(windows, feature = "tray"))]
+    if tray_win::quit_running() {
+        return 0;
+    }
+    let m = ipc::HookMsg { ev: "quit".into(), ..Default::default() };
+    if ipc::send(&m, Instant::now() + Duration::from_millis(500)) { 0 } else { 1 }
+}
+
+/// Test notification: through the tray program if it runs, else directly.
+fn test(kind: &str) -> i32 {
+    let kind = if kind.starts_with('w') { "waiting" } else { "done" };
+    let cwd = std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default();
+    let m = ipc::HookMsg { ev: format!("test-{kind}"), cwd, ..Default::default() };
+    if ipc::send(&m, Instant::now() + Duration::from_millis(500)) {
+        println!("sent to the running tray program");
+        return 0;
+    }
+    match direct::run(m) {
+        Ok(s) => {
+            println!("{s}");
+            0
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    }
+}
+
+fn config_cmd(rest: &[String]) -> i32 {
+    let mut cfg = config::load();
+    match rest.first().map(|s| s.as_str()).unwrap_or("show") {
+        "show" => {
+            println!("{}", cfg.show());
+            println!("# {}", config::path().display());
+            0
+        }
+        "path" => {
+            println!("{}", config::path().display());
+            0
+        }
+        "set" => {
+            for kv in &rest[1..] {
+                let Some((k, v)) = kv.split_once('=') else {
+                    eprintln!("expected key=value: {kv}");
+                    return 2;
+                };
+                if let Err(e) = cfg.set_kv(k.trim(), v) {
+                    eprintln!("{e}");
+                    return 2;
+                }
+            }
+            config::save(&cfg);
+            println!("{}", cfg.show());
+            0
+        }
+        "password" => {
+            use std::io::Read;
+            let mut s = String::new();
+            let _ = std::io::stdin().read_to_string(&mut s);
+            cfg.set_password(s.trim_end_matches(['\r', '\n']));
+            config::save(&cfg);
+            println!("password saved");
+            0
+        }
+        other => {
+            eprintln!("unknown: config {other}");
+            2
+        }
+    }
 }

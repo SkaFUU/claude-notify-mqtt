@@ -1,0 +1,112 @@
+name: build
+
+on:
+  push:
+    branches: [main, dev]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+          - name: linux-x64
+            os: ubuntu-22.04
+          - name: linux-arm64
+            os: ubuntu-22.04-arm
+          - name: macos
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.name == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Linux packages
+        if: startsWith(matrix.name, 'linux')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libxdo-dev libayatana-appindicator3-dev libssl-dev pkg-config xvfb dbus-x11
+
+      - name: Unit tests
+        run: cargo test --bin claude-notify-mqtt
+
+      - name: Build (Windows)
+        if: matrix.name == 'windows-x64'
+        shell: bash
+        run: |
+          cargo build --release
+          mkdir dist
+          cp target/release/claude-notify-mqtt.exe dist/claude-notify-mqtt-windows-x64.exe
+
+      - name: Build (Linux)
+        if: startsWith(matrix.name, 'linux')
+        run: |
+          cargo build --release
+          cp target/release/claude-notify-mqtt claude-notify-mqtt-tray
+          cargo build --release --no-default-features
+          cp target/release/claude-notify-mqtt claude-notify-mqtt-cli
+          cargo build --release --example testbroker
+          mkdir dist
+          for v in tray cli; do
+            mkdir -p pkg && cp claude-notify-mqtt-$v pkg/claude-notify-mqtt
+            tar -czf dist/claude-notify-mqtt-${{ matrix.name }}-$v.tar.gz -C pkg claude-notify-mqtt
+          done
+
+      - name: Smoke test (Linux)
+        if: startsWith(matrix.name, 'linux')
+        run: |
+          chmod +x ci/smoke.sh
+          ci/smoke.sh ./claude-notify-mqtt-cli target/release/examples/testbroker
+          dbus-run-session -- xvfb-run -a ci/smoke.sh ./claude-notify-mqtt-tray target/release/examples/testbroker tray
+
+      - name: Build (macOS universal)
+        if: matrix.name == 'macos'
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          lipo -create -output claude-notify-mqtt \
+            target/aarch64-apple-darwin/release/claude-notify-mqtt \
+            target/x86_64-apple-darwin/release/claude-notify-mqtt
+          cargo build --release --example testbroker
+          mkdir dist
+          tar -czf dist/claude-notify-mqtt-macos-universal.tar.gz claude-notify-mqtt
+
+      - name: Smoke test (macOS)
+        if: matrix.name == 'macos'
+        run: |
+          chmod +x ci/smoke.sh
+          ci/smoke.sh ./claude-notify-mqtt target/release/examples/testbroker tray
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS.txt
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Claude Notify MQTT ${GITHUB_REF_NAME#v}" --notes "See README."
+          gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber

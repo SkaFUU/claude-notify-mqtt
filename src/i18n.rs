@@ -11,8 +11,7 @@ pub fn is_de() -> bool {
         if let Ok(l) = std::env::var("CLAUDE_NOTIFY_LANG") {
             return l.to_ascii_lowercase().starts_with("de");
         }
-        let id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
-        (id & 0x3ff) == 0x07 // LANG_GERMAN
+        crate::platform::ui_is_german()
     })
 }
 
@@ -30,11 +29,17 @@ tr! {
     m_ev_done = "fertig", "done";
     m_immediately = "sofort", "immediately";
     m_settings = "Einstellungen …", "Settings …";
-    m_autostart = "Mit Windows starten", "Start with Windows";
+    m_autostart_win = "Mit Windows starten", "Start with Windows";
+    m_autostart_unix = "Beim Anmelden starten", "Start at login";
     m_info = "Info / Topics", "Info / topics";
     m_quit = "Beenden", "Quit";
     m_copy_topics = "Topics in Zwischenablage kopieren", "Copy topics to clipboard";
     m_readme = "Anleitung (GitHub) öffnen", "Open manual (GitHub)";
+    m_copy_automation = "HA-Automatisierung kopieren (Vorlage)", "Copy HA automation (template)";
+    m_test = "Testmeldung senden", "Send test notification";
+    m_test_waiting = "„wartet“", "\"waiting\"";
+    m_test_done = "„fertig“", "\"done\"";
+    m_edit_config = "Einstellungsdatei öffnen …", "Open settings file …";
     // connection
     c_connecting = "Verbinde mit", "Connecting to";
     c_connected = "Verbunden mit", "Connected to";
@@ -68,6 +73,7 @@ tr! {
     d_topic = "Topic-Basis", "Topic base";
     d_discovery = "Home Assistant Discovery", "Home Assistant discovery";
     d_disc_prefix = "Discovery-Präfix", "Discovery prefix";
+    d_direct = "Auch ohne Taskleisten-Programm senden", "Also send when the tray program is not running";
     d_save = "Speichern", "Save";
     d_cancel = "Abbrechen", "Cancel";
     d_bad_port = "Bitte einen gültigen Port eingeben (z. B. 1883).", "Please enter a valid port (e.g. 1883).";

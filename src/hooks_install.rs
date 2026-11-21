@@ -1,7 +1,7 @@
 //! `claude-notify-mqtt.exe install-hooks [settings.json]` / `uninstall-hooks`
 //! Merges the three hooks into Claude Code's user settings. Makes a backup
 //! first, keeps all other entries, replaces only earlier entries of this tool (also its old name claude-melder).
-//! Writes a report to stdout (redirect it: the exe has no console).
+//! Writes a report to stdout.
 
 use serde_json::{json, Map, Value};
 use std::io::Write;
@@ -14,8 +14,7 @@ const EVENTS: [(&str, &str); 3] = [
 ];
 
 fn default_path() -> PathBuf {
-    let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join(".claude").join("settings.json")
+    crate::platform::claude_settings_path()
 }
 
 fn is_ours(handler: &Value) -> bool {
@@ -85,7 +84,7 @@ pub fn run(install: bool, path: Option<&str>) -> i32 {
             return Ok(format!("Keine Änderung nötig: {}\n", path.display()));
         }
         // backup
-        let stamp: String = crate::app::now_text()
+        let stamp: String = crate::core::now_text()
             .chars()
             .filter(|c| c.is_ascii_digit())
             .collect();
