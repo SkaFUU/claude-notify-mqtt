@@ -1,0 +1,143 @@
+//! `claude-notify-mqtt.exe install-hooks [settings.json]` / `uninstall-hooks`
+//! Merges the three hooks into Claude Code's user settings. Makes a backup
+//! first, keeps all other entries, replaces only earlier entries of this tool (also its old name claude-melder).
+//! Writes a report to stdout (redirect it: the exe has no console).
+
+use serde_json::{json, Map, Value};
+use std::io::Write;
+use std::path::PathBuf;
+
+const EVENTS: [(&str, &str); 3] = [
+    ("UserPromptSubmit", "prompt"),
+    ("Notification", "notification"),
+    ("Stop", "stop"),
+];
+
+fn default_path() -> PathBuf {
+    let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home).join(".claude").join("settings.json")
+}
+
+fn is_ours(handler: &Value) -> bool {
+    handler
+        .get("command")
+        .and_then(|c| c.as_str())
+        .is_some_and(|c| {
+            let c = c.to_ascii_lowercase();
+            c.contains("claude-notify-mqtt") || c.contains("claude-melder")
+        })
+}
+
+/// Removes our handlers; drops matcher groups that become empty.
+fn strip_ours(groups: &mut Vec<Value>) {
+    for g in groups.iter_mut() {
+        if let Some(hs) = g.get_mut("hooks").and_then(|h| h.as_array_mut()) {
+            hs.retain(|h| !is_ours(h));
+        }
+    }
+    groups.retain(|g| g.get("hooks").and_then(|h| h.as_array()).is_none_or(|a| !a.is_empty()));
+}
+
+pub fn merge(settings: &mut Value, exe: &str, install: bool) -> Result<(), String> {
+    let root = settings.as_object_mut().ok_or("settings.json ist kein JSON-Objekt")?;
+    let hooks = root.entry("hooks").or_insert_with(|| Value::Object(Map::new()));
+    let hooks = hooks.as_object_mut().ok_or("\"hooks\" ist kein Objekt")?;
+    for (event, arg) in EVENTS {
+        let groups = hooks.entry(event).or_insert_with(|| Value::Array(vec![]));
+        let groups = groups.as_array_mut().ok_or(format!("hooks.{event} ist keine Liste"))?;
+        strip_ours(groups);
+        if install {
+            groups.push(json!({
+                "hooks": [{
+                    "type": "command",
+                    "command": exe,
+                    "args": ["hook", arg],
+                    "timeout": 5
+                }]
+            }));
+        }
+        if groups.is_empty() {
+            hooks.remove(event);
+        }
+    }
+    if hooks.is_empty() {
+        root.remove("hooks");
+    }
+    Ok(())
+}
+
+pub fn run(install: bool, path: Option<&str>) -> i32 {
+    let mut out = std::io::stdout();
+    let path = path.map(PathBuf::from).unwrap_or_else(default_path);
+    let r = (|| -> Result<String, String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let exe = exe.to_string_lossy().to_string();
+        let before_text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}".into(),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let before: Value = serde_json::from_str(before_text.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("settings.json ist kein gültiges JSON ({e}) – nichts geändert"))?;
+        let mut after = before.clone();
+        merge(&mut after, &exe, install)?;
+        if after == before {
+            return Ok(format!("Keine Änderung nötig: {}\n", path.display()));
+        }
+        // backup
+        let stamp: String = crate::app::now_text()
+            .chars()
+            .filter(|c| c.is_ascii_digit())
+            .collect();
+        let mut report = String::new();
+        if path.exists() {
+            let bak = path.with_file_name(format!("settings.json.bak-claude-notify-mqtt-{stamp}"));
+            std::fs::copy(&path, &bak).map_err(|e| format!("Sicherung fehlgeschlagen: {e}"))?;
+            report.push_str(&format!("Sicherung: {}\n", bak.display()));
+        }
+        let text = serde_json::to_string_pretty(&after).map_err(|e| e.to_string())? + "\n";
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, &text).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+        report.push_str(&format!("Geändert: {}\n\n--- vorher\n{}\n--- nachher\n{}", path.display(), before_text.trim_end(), text));
+        Ok(report)
+    })();
+    match r {
+        Ok(rep) => {
+            let _ = out.write_all(rep.as_bytes());
+            0
+        }
+        Err(e) => {
+            let _ = out.write_all(format!("FEHLER: {e}\n").as_bytes());
+            1
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_keeps_others_and_is_idempotent() {
+        let mut s = json!({
+            "model": "opus",
+            "hooks": {
+                "Stop": [{"hooks": [{"type": "command", "command": "other.exe"}]}],
+                "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "x"}]}]
+            }
+        });
+        merge(&mut s, r"C:\p\claude-melder.exe", true).unwrap();
+        let once = s.clone();
+        merge(&mut s, r"C:\p\claude-melder.exe", true).unwrap();
+        assert_eq!(s, once);
+        assert_eq!(s["model"], "opus");
+        assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        assert_eq!(s["hooks"]["Stop"][0]["hooks"][0]["command"], "other.exe");
+        assert_eq!(s["hooks"]["Stop"][1]["hooks"][0]["args"][1], "stop");
+        assert!(s["hooks"]["PreToolUse"].is_array());
+        merge(&mut s, r"C:\p\claude-melder.exe", false).unwrap();
+        assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 1);
+        assert!(s["hooks"].get("Notification").is_none());
+    }
+}
