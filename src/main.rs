@@ -69,6 +69,11 @@ fn main() {
         }
         Some(cmd) => {
             platform::attach_console();
+            // `… | head` / `grep -q`: end quietly like other CLI tools instead of panicking
+            #[cfg(unix)]
+            unsafe {
+                libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+            }
             std::process::exit(cli(cmd, &args[2..]));
         }
         None => run_tray(),

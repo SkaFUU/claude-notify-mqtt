@@ -22,7 +22,10 @@ sleep 1
 
 "$BIN" config set host=127.0.0.1 port=18830 user=test direct=true done_min=0 > /dev/null
 echo -n "test123" | "$BIN" config password
-"$BIN" config show | grep -q '"password": "\*\*\*\*\*\*\*\*"'
+"$BIN" config show > "$WORK/show.txt"
+grep -q '"password": "\*\*\*\*\*\*\*\*"' "$WORK/show.txt"
+# a closed pipe must not crash the program
+"$BIN" config show | head -n 1 > /dev/null
 [ "$(stat -c %a "$CLAUDE_NOTIFY_DIR/config.json" 2>/dev/null || stat -f %Lp "$CLAUDE_NOTIFY_DIR/config.json")" = "600" ]
 
 fail() { echo "FAIL: $*"; echo "--- broker log"; cat "$LOG"; exit 1; }
