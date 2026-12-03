@@ -46,6 +46,8 @@ pub struct Core {
     /// MQTT value: idle | working | waiting | done
     pub status: String,
     pub project: String,
+    /// session name given by the user in Claude Code ("" if not renamed)
+    pub session_title: String,
     pub text: String,
     pub session: String,
     pub time: String,
@@ -55,6 +57,8 @@ pub struct Core {
     pub starts: HashMap<String, u64>,
     /// session id -> last status
     pub last_ev: HashMap<String, String>,
+    /// session id -> (custom title, transcript bytes already scanned)
+    pub titles: HashMap<String, (String, u64)>,
 }
 
 impl Core {
@@ -71,11 +75,8 @@ impl Core {
             "waiting" => "⏳ ",
             _ => "",
         };
-        let title = if self.project.is_empty() {
-            format!("{icon}Claude: {word}")
-        } else {
-            format!("{icon}{}: {word}", self.project)
-        };
+        let name = self.name();
+        let title = if name.is_empty() { format!("{icon}Claude: {word}") } else { format!("{icon}{name}: {word}") };
         let message = if !self.text.is_empty() {
             self.text.clone()
         } else {
@@ -87,6 +88,8 @@ impl Core {
         };
         json!({
             "project": self.project,
+            "session_title": self.session_title,
+            "name": name,
             "text": self.text,
             "session": self.session,
             "time": self.time,
@@ -94,6 +97,34 @@ impl Core {
             "title": title,
             "message": message,
         })
+    }
+
+    /// What the user sees: the renamed session title, else the project name.
+    pub fn name(&self) -> String {
+        if self.session_title.is_empty() { self.project.clone() } else { self.session_title.clone() }
+    }
+
+    /// Updates the remembered custom title of a session (hook field or transcript).
+    fn update_title(&mut self, m: &HookMsg) -> String {
+        if m.session_id.is_empty() {
+            return String::new();
+        }
+        let entry = self.titles.entry(m.session_id.clone()).or_insert((String::new(), 0));
+        if !m.transcript_path.is_empty() {
+            let (t, off) = text::scan_custom_title(&m.transcript_path, entry.1);
+            entry.1 = off;
+            if let Some(t) = t {
+                entry.0 = t;
+            }
+        }
+        if !m.session_title.trim().is_empty() {
+            entry.0 = m.session_title.trim().to_string();
+        }
+        let t = text::shorten(&entry.0, 60);
+        if self.titles.len() > 200 {
+            self.titles.clear();
+        }
+        t
     }
 
     pub fn status_msgs(&self, ids: &Ids) -> Vec<Out> {
@@ -145,6 +176,11 @@ impl Core {
         let project = if m.cwd.is_empty() { "?".to_string() } else { text::project_name(&m.cwd) };
         let short_sid: String = sid.chars().take(8).collect();
         let mut v = Vec::new();
+        if m.ev.starts_with("test-") {
+            self.session_title.clear();
+        } else {
+            self.session_title = self.update_title(m);
+        }
         match m.ev.as_str() {
             "prompt" => {
                 self.starts.insert(sid.clone(), now_secs());
@@ -203,10 +239,11 @@ impl Core {
         v.extend(self.status_msgs(ids));
         if status != "working" {
             let word = i18n::status_word(status);
+            let name = self.name();
             self.last_msg = if txt.is_empty() {
-                format!("{project}: {word}")
+                format!("{name}: {word}")
             } else {
-                text::shorten(&format!("{project}: {word} – {txt}"), 250)
+                text::shorten(&format!("{name}: {word} – {txt}"), 250)
             };
             v.push(out(ids.t("last_message"), self.last_msg.clone(), true));
         }
@@ -347,6 +384,29 @@ mod tests {
         assert!(v.iter().any(|o| o.topic == "b/pc/status" && o.payload == "waiting"));
         // test message ignores switches
         assert_eq!(events(&c.on_hook(&msg("test-done", ""), &cfg, &ids)), ["done"]);
+    }
+
+    #[test]
+    fn renamed_session_title() {
+        let ids = ids();
+        let cfg = Config::default();
+        let mut c = Core::new();
+        let dir = std::env::temp_dir().join("claude-notify-mqtt-test-core");
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("s.jsonl");
+        std::fs::write(&p, "{\"type\":\"custom-title\",\"customTitle\":\"AgrarOpen Planung\"}\n").unwrap();
+        let mut m = msg("stop", "s");
+        m.transcript_path = p.to_str().unwrap().into();
+        let v = c.on_hook(&m, &cfg, &ids);
+        let ev = v.iter().find(|o| o.topic == "b/pc/event").unwrap();
+        let j: serde_json::Value = serde_json::from_str(&ev.payload).unwrap();
+        assert!(j["title"].as_str().unwrap().contains("AgrarOpen Planung"));
+        assert_eq!(j["project"], "proj");
+        assert!(c.last_msg.starts_with("AgrarOpen Planung:"));
+        // not renamed -> project name
+        let v = c.on_hook(&msg("stop", "other"), &cfg, &ids);
+        let ev = v.iter().find(|o| o.topic == "b/pc/event").unwrap();
+        assert!(ev.payload.contains("\"title\":\"✅ proj:"));
     }
 
     #[test]

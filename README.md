@@ -29,7 +29,7 @@ In **hook-only** mode each event opens a short MQTT session in the background (�
 - **Home Assistant discovery** (on by default, switchable). A device *Claude Code (&lt;PC&gt;)* appears with sensors, an event entity, switches and a number. Plain MQTT works too (Node-RED, ioBroker, openHAB …).
 - **Ready-made automation**: the tray menu copies a Home Assistant automation for this PC (*Info / topics → Copy HA automation*). The command `claude-notify-mqtt automation` prints it.
 - **Test notification** from the menu or with `claude-notify-mqtt test`.
-- **Privacy**: only the project name (git repo or folder name) and the first sentence of Claude's last answer are sent. Markdown and code are stripped, paths are cut down to file names, and the text is limited to 120 characters. Prompts, file contents and full paths are never sent.
+- **Privacy**: only the project name (git repo or folder name), the session name if you renamed the session, and the first sentence of Claude's last answer are sent. Markdown and code are stripped, paths are cut down to file names, and the text is limited to 120 characters. Prompts, file contents and full paths are never sent.
 - **Password storage**: on Windows it is encrypted with DPAPI. On macOS/Linux the settings file is readable only by you (mode 0600).
 - English and German UI, following the system language.
 
@@ -111,7 +111,7 @@ You need the **Mosquitto broker** add-on and the **MQTT** integration. Create a 
 
 | Entity | Content |
 |---|---|
-| `sensor.claude_code_<pc>_status` | `idle` / `working` / `waiting` / `done`; attributes `project`, `text`, `session`, `time`, `duration_min`, `title`, `message` |
+| `sensor.claude_code_<pc>_status` | `idle` / `working` / `waiting` / `done`; attributes `project`, `session_title`, `name`, `text`, `session`, `time`, `duration_min`, `title`, `message` |
 | `sensor.claude_code_<pc>_last_message` | e.g. `my-project: waiting – Claude needs your permission to use Bash` |
 | `event.claude_code_<pc>_event` | event types `waiting`, `done`, same attributes |
 | `switch.claude_code_<pc>_notifications` | master on/off |
@@ -130,6 +130,8 @@ Special cases:
 - Claude's idle reminder after a `done` is not reported again.
 
 `title` and `message` are ready-made, translated texts, e.g. title `✅ my-project: done`, message `All tests pass.`
+
+**Renamed sessions**: if you renamed a Claude Code session (e.g. *AgrarOpen Planning*), that name is used instead of the project name (`name`, `title`, last message), so several sessions of the same project can be told apart. `project` always holds the folder/repo name, `session_title` the renamed title (empty if not renamed).
 
 ### Automation (phone notification)
 
@@ -165,7 +167,7 @@ actions:
 |---|---|---|
 | `<base>/availability` | `online` / `offline` (last will of the tray program) | yes |
 | `<base>/status` | `idle` / `working` / `waiting` / `done` | yes |
-| `<base>/status/attributes` | JSON: `project`, `text`, `session`, `time`, `duration_min`, `title`, `message` | yes |
+| `<base>/status/attributes` | JSON: `project`, `session_title`, `name`, `text`, `session`, `time`, `duration_min`, `title`, `message` | yes |
 | `<base>/last_message` | text | yes |
 | `<base>/event` | JSON like the attributes plus `event_type` (`waiting` / `done`) | no |
 | `<base>/notifications`, `<base>/notify_waiting`, `<base>/notify_done` | `ON` / `OFF` | yes |
@@ -246,9 +248,11 @@ Mit diesem Programm bekommst du eine Push-Nachricht aufs Handy, wenn **Claude Co
 
 Titel und Text kommen schon fertig auf Deutsch, z. B. „✅ mein-projekt: fertig“. Die MQTT-Werte selbst sind englisch (`waiting` / `done`), damit Automatisierungen in jeder Sprache gleich funktionieren.
 
+**Umbenannte Sitzungen**: Hast du eine Claude-Sitzung umbenannt (z. B. „AgrarOpen Planung“), steht dieser Name im Titel der Meldung statt des Projektnamens. So lassen sich mehrere Sitzungen desselben Projekts unterscheiden.
+
 **Testen**: im Menü *Testmeldung senden* wählen oder `claude-notify-mqtt test` ausführen.
 
-**Datenschutz**: Übertragen werden nur der Projektname und der erste Satz von Claudes letzter Antwort. Markdown und Code werden entfernt, Pfade auf den Dateinamen gekürzt, der Text auf höchstens 120 Zeichen begrenzt. Keine Prompts, keine Dateiinhalte, keine Pfade.
+**Datenschutz**: Übertragen werden nur der Projektname, der Sitzungsname (falls umbenannt) und der erste Satz von Claudes letzter Antwort. Markdown und Code werden entfernt, Pfade auf den Dateinamen gekürzt, der Text auf höchstens 120 Zeichen begrenzt. Keine Prompts, keine Dateiinhalte, keine Pfade.
 
 **Umstieg von „Claude-Melder“ (0.1.0)**:
 - Die Einstellungen werden übernommen.

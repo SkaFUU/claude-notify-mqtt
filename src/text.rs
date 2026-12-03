@@ -187,6 +187,44 @@ pub fn shorten(s: &str, max: usize) -> String {
     format!("{}…", cut.trim_end_matches([',', ';', ':', ' ', '-', '–']))
 }
 
+/// Session name the user gave in Claude Code ("Rename session"): the newest
+/// `{"type":"custom-title","customTitle":…}` line of the transcript.
+/// Reads only from `offset` on (bytes already scanned) and returns the new
+/// offset (end of the last complete line), so big transcripts are read once.
+pub fn scan_custom_title(path: &str, offset: u64) -> (Option<String>, u64) {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else { return (None, offset) };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = if offset > len { 0 } else { offset }; // file replaced/shortened
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return (None, offset);
+    }
+    let mut buf = Vec::new();
+    if f.take(len - start).read_to_end(&mut buf).is_err() {
+        return (None, offset);
+    }
+    // only complete lines; a half-written last line is read next time
+    let end = match buf.iter().rposition(|b| *b == b'\n') {
+        Some(i) => i + 1,
+        None => return (None, start),
+    };
+    let mut title = None;
+    for line in buf[..end].split(|b| *b == b'\n') {
+        // cheap pre-check before parsing JSON
+        if line.len() > 4096 || !line.windows(12).any(|w| w == b"custom-title") {
+            continue;
+        }
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) {
+            if v.get("type").and_then(|t| t.as_str()) == Some("custom-title") {
+                if let Some(t) = v.get("customTitle").and_then(|t| t.as_str()) {
+                    title = Some(t.trim().to_string());
+                }
+            }
+        }
+    }
+    (title, start + end as u64)
+}
+
 /// Last assistant text from a Claude Code transcript (JSONL). Reads only the tail.
 pub fn last_assistant_text(path: &str) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
@@ -297,6 +335,26 @@ mod tests {
             clean_message("Claude needs your permission to use Bash"),
             "Claude needs your permission to use Bash"
         );
+    }
+
+    #[test]
+    fn custom_title_incremental() {
+        let dir = std::env::temp_dir().join("claude-notify-mqtt-test-title");
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("t.jsonl");
+        let ps = p.to_str().unwrap();
+        std::fs::write(&p, "{\"type\":\"ai-title\",\"aiTitle\":\"Auto\"}\n{\"type\":\"user\"}\n").unwrap();
+        let (t, off) = scan_custom_title(ps, 0);
+        assert_eq!(t, None);
+        let mut f = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+        use std::io::Write;
+        writeln!(f, "{{\"type\":\"custom-title\",\"customTitle\":\"AgrarOpen Planung\",\"sessionId\":\"x\"}}").unwrap();
+        write!(f, "{{\"type\":\"custom-ti").unwrap(); // half-written line
+        let (t, off2) = scan_custom_title(ps, off);
+        assert_eq!(t.as_deref(), Some("AgrarOpen Planung"));
+        writeln!(f, "tle\",\"sessionId\":\"x\",\"customTitle\":\"Neu\"}}").unwrap();
+        let (t, _) = scan_custom_title(ps, off2);
+        assert_eq!(t.as_deref(), Some("Neu"));
     }
 
     #[test]

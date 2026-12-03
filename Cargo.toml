@@ -1,6 +1,6 @@
 [package]
 name = "claude-notify-mqtt"
-version = "0.3.0"
+version = "0.3.1"
 description = "Claude Code notifications (done / waiting for input) via MQTT, with Home Assistant discovery"
 license = "MIT"
 repository = "https://github.com/SkaFUU/claude-notify-mqtt"

@@ -306,10 +306,11 @@ impl App {
         let conn = self.conn_text();
         self.items.conn.set_text(text::shorten(&conn, 60));
         let word = i18n::status_word(&self.core.status);
-        let st = if self.core.project.is_empty() {
+        let name = self.core.name();
+        let st = if name.is_empty() {
             format!("{}: {word}", i18n::s_status())
         } else {
-            format!("{}: {word} ({})", i18n::s_status(), self.core.project)
+            format!("{}: {word} ({name})", i18n::s_status())
         };
         self.items.status.set_text(text::shorten(&st, 60));
         self.items.enabled.set_checked(self.cfg.enabled);

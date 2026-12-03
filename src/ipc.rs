@@ -22,6 +22,9 @@ pub struct HookMsg {
     pub notification_type: String,
     #[serde(default)]
     pub last_assistant_message: String,
+    /// renamed session (Claude Code sends it with UserPromptSubmit)
+    #[serde(default)]
+    pub session_title: String,
 }
 
 pub fn instance_suffix() -> String {

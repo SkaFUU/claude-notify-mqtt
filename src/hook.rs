@@ -48,6 +48,7 @@ pub fn run(ev: &str) -> ! {
         message: s("message"),
         notification_type: s("notification_type"),
         last_assistant_message: last,
+        session_title: s("session_title"),
     };
     if !ipc::send(&msg, start + Duration::from_millis(600)) {
         // no tray program: hook-only mode sends by itself, in a detached
@@ -69,9 +70,6 @@ pub fn encode(msg: &HookMsg) -> Option<String> {
     // keep the command line short (Windows limit 32k chars)
     if m.last_assistant_message.len() > 4000 {
         m.last_assistant_message = crate::text::first_sentence(&m.last_assistant_message);
-    }
-    if !m.last_assistant_message.is_empty() {
-        m.transcript_path.clear(); // only needed as fallback for old Claude Code
     }
     let j = serde_json::to_vec(&m).ok()?;
     Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(j))
