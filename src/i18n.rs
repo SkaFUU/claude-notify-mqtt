@@ -40,6 +40,18 @@ tr! {
     m_test_waiting = "„wartet“", "\"waiting\"";
     m_test_done = "„fertig“", "\"done\"";
     m_edit_config = "Einstellungsdatei öffnen …", "Open settings file …";
+    m_sessions = "Sessions", "Sessions";
+    m_sess_none = "(noch keine Session gesehen)", "(no session seen yet)";
+    m_sess_hint = "Haken = Meldungen von dieser Session", "checked = notifications from this session";
+    m_sess_all = "Alle wieder melden", "Notify all again";
+    m_updates = "Updates", "Updates";
+    m_upd_check = "Jetzt nach Updates suchen", "Check for updates now";
+    m_upd_notes = "Neuerungen anzeigen (GitHub)", "What's new (GitHub)";
+    m_upd_auto_check = "Automatisch nach Updates suchen", "Check for updates automatically";
+    m_upd_auto = "Updates automatisch installieren", "Install updates automatically";
+    m_upd_installing = "Update wird installiert …", "Installing update …";
+    u_failed = "Update fehlgeschlagen", "Update failed";
+    u_check_failed = "Update-Suche fehlgeschlagen", "Update check failed";
     // connection
     c_connecting = "Verbinde mit", "Connecting to";
     c_connected = "Verbunden mit", "Connected to";
@@ -87,6 +99,52 @@ tr! {
     e_sw_waiting = "Meldung bei wartet", "Notify when waiting";
     e_sw_done = "Meldung bei fertig", "Notify when done";
     e_min = "fertig ab Minuten", "Done after minutes";
+    e_update = "Programm", "Program";
+}
+
+pub fn sessions_label(muted: usize) -> String {
+    match (is_de(), muted) {
+        (_, 0) => m_sessions().into(),
+        (true, n) => format!("Sessions ({n} stumm)"),
+        (false, n) => format!("Sessions ({n} muted)"),
+    }
+}
+
+pub fn upd_installed(cur: &str, latest: Option<&str>) -> String {
+    match (is_de(), latest) {
+        (true, None) => format!("Installiert: {cur} (aktuell)"),
+        (true, Some(l)) => format!("Installiert: {cur} – neu: {l}"),
+        (false, None) => format!("Installed: {cur} (up to date)"),
+        (false, Some(l)) => format!("Installed: {cur} – new: {l}"),
+    }
+}
+
+pub fn upd_menu(latest: Option<&str>) -> String {
+    match (is_de(), latest) {
+        (_, None) => m_updates().into(),
+        (true, Some(l)) => format!("Update verfügbar: {l}"),
+        (false, Some(l)) => format!("Update available: {l}"),
+    }
+}
+
+pub fn upd_install(v: &str) -> String {
+    if is_de() { format!("Update auf {v} installieren") } else { format!("Install update {v}") }
+}
+
+pub fn upd_none() -> &'static str {
+    if is_de() { "Kein Update verfügbar" } else { "No update available" }
+}
+
+pub fn upd_up_to_date(v: &str) -> String {
+    if is_de() { format!("Du hast die neueste Version ({v}).") } else { format!("You have the latest version ({v}).") }
+}
+
+pub fn upd_not_ready(v: &str) -> String {
+    if is_de() {
+        format!("Version {v} ist veröffentlicht, die Dateien werden noch gebaut – bitte in ein paar Minuten nochmal.")
+    } else {
+        format!("Version {v} is published, its files are still being built – please try again in a few minutes.")
+    }
 }
 
 pub fn min_label(m: u32) -> String {

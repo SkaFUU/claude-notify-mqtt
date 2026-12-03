@@ -128,12 +128,12 @@ pub fn run(mut msg: HookMsg) -> Result<String, String> {
             cfg_changed = true;
         }
     }
-    let disc_text: String = mqtt::discovery(&ids, cfg.direct).iter().map(|(t, p)| format!("{t}{p}")).collect();
+    let disc_text: String = mqtt::discovery(&ids, cfg.direct, false).iter().map(|(t, p)| format!("{t}{p}")).collect();
     let disc_hash = hash(&format!("{}{}{}", disc_text, cfg.discovery, ids.discovery_prefix));
     let now = core::now_secs();
     let legacy = !cfg.legacy_cleaned;
     if disc_hash != st.discovery_hash || now.saturating_sub(st.discovery_time) > 24 * 3600 || legacy {
-        outs.extend(core.connect_msgs(&cfg, &ids, legacy));
+        outs.extend(core.connect_msgs(&cfg, &ids, legacy, false));
         st.discovery_hash = disc_hash;
         st.discovery_time = now;
         if legacy {

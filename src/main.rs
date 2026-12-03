@@ -32,6 +32,7 @@ mod tray;
 mod tray_unix;
 #[cfg(all(windows, feature = "tray"))]
 mod tray_win;
+mod update;
 
 pub const APP_NAME: &str = "Claude Notify MQTT";
 
@@ -49,11 +50,15 @@ usage:
   claude-notify-mqtt config password          read the MQTT password from stdin
   claude-notify-mqtt test [waiting|done]      send a test notification
   claude-notify-mqtt automation               print a Home Assistant automation template
+  claude-notify-mqtt mute \"<session name>\"     no notifications from this session
+  claude-notify-mqtt unmute \"<session name>\"   notifications again (no name = all)
+  claude-notify-mqtt update [--check]         install the latest version from GitHub
   claude-notify-mqtt quit                     end a running tray program
   claude-notify-mqtt hook <prompt|notification|stop>   (used by Claude Code)
 
 keys for config set: host port user password tls topic_base discovery
   discovery_prefix direct notifications notify_waiting notify_done done_min
+  muted_sessions (comma separated) update_check auto_update
 ";
 
 fn main() {
@@ -67,6 +72,8 @@ fn main() {
                 let _ = direct::run(m);
             }
         }
+        // started by an update: wait for the old version to end, then run
+        Some("--after-update") => run_tray(true),
         Some(cmd) => {
             platform::attach_console();
             // `… | head` / `grep -q`: end quietly like other CLI tools instead of panicking
@@ -76,22 +83,22 @@ fn main() {
             }
             std::process::exit(cli(cmd, &args[2..]));
         }
-        None => run_tray(),
+        None => run_tray(false),
     }
 }
 
 #[cfg(all(windows, feature = "tray"))]
-fn run_tray() {
-    tray_win::run();
+fn run_tray(wait: bool) {
+    tray_win::run(wait);
 }
 
 #[cfg(all(unix, feature = "tray"))]
-fn run_tray() {
-    tray_unix::run();
+fn run_tray(wait: bool) {
+    tray_unix::run(wait);
 }
 
 #[cfg(not(feature = "tray"))]
-fn run_tray() {
+fn run_tray(_wait: bool) {
     platform::attach_console();
     print!("{HELP}");
     println!("\n(built without tray program – hook-only mode: set direct=true)");
@@ -109,6 +116,8 @@ fn cli(cmd: &str, rest: &[String]) -> i32 {
             0
         }
         "config" => config_cmd(rest),
+        "mute" | "unmute" => mute_cmd(cmd == "mute", &rest.join(" ")),
+        "update" => update_cmd(rest.iter().any(|a| a == "--check")),
         "--version" | "-V" | "version" => {
             println!("claude-notify-mqtt {}", env!("CARGO_PKG_VERSION"));
             0
@@ -125,12 +134,77 @@ fn cli(cmd: &str, rest: &[String]) -> i32 {
 }
 
 fn quit() -> i32 {
+    if quit_running() { 0 } else { 1 }
+}
+
+/// Asks a running tray program to end. true if one was found.
+fn quit_running() -> bool {
     #[cfg(all(windows, feature = "tray"))]
     if tray_win::quit_running() {
-        return 0;
+        return true;
     }
     let m = ipc::HookMsg { ev: "quit".into(), ..Default::default() };
-    if ipc::send(&m, Instant::now() + Duration::from_millis(500)) { 0 } else { 1 }
+    ipc::send(&m, Instant::now() + Duration::from_millis(500))
+}
+
+/// The running tray program notices the changed settings file by itself.
+fn mute_cmd(mute: bool, name: &str) -> i32 {
+    let mut cfg = config::load();
+    let name = name.trim();
+    if name.is_empty() {
+        if mute {
+            eprintln!("usage: claude-notify-mqtt mute \"<session name>\"");
+            return 2;
+        }
+        cfg.muted_sessions.clear();
+    } else {
+        cfg.set_muted(name, mute);
+    }
+    config::save(&cfg);
+    if cfg.muted_sessions.is_empty() {
+        println!("all sessions send notifications");
+    } else {
+        println!("muted: {}", cfg.muted_sessions.join(", "));
+    }
+    0
+}
+
+fn update_cmd(check_only: bool) -> i32 {
+    let cur = update::current();
+    let r = match update::latest() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("update check failed: {e}");
+            return 1;
+        }
+    };
+    println!("installed {cur}, latest {}", r.version);
+    if !r.is_newer() {
+        println!("up to date");
+        return 0;
+    }
+    if check_only {
+        return 0;
+    }
+    if !r.installable() {
+        eprintln!("the files of {} are not available yet – try again in a few minutes", r.version);
+        return 1;
+    }
+    match update::install(&r) {
+        Ok(exe) => {
+            println!("updated to {} ({})", r.version, exe.display());
+            // a running tray program is restarted with the new version
+            if cfg!(feature = "tray") && quit_running() {
+                platform::spawn_detached_path(&exe, &["--after-update"]);
+                println!("tray program restarted");
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("update failed: {e}");
+            1
+        }
+    }
 }
 
 /// Test notification: through the tray program if it runs, else directly.

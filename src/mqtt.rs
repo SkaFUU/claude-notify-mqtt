@@ -75,7 +75,7 @@ pub const SW_DONE: &str = "notify_done";
 pub const NUMBER_KEY: &str = "done_after_min";
 
 /// (component, object id) of all entities.
-const OBJECTS: [(&str, &str); 7] = [
+const OBJECTS: [(&str, &str); 8] = [
     ("sensor", "status"),
     ("sensor", "last_message"),
     ("event", "event"),
@@ -83,7 +83,11 @@ const OBJECTS: [(&str, &str); 7] = [
     ("switch", SW_WAITING),
     ("switch", SW_DONE),
     ("number", NUMBER_KEY),
+    ("update", UPDATE_KEY),
 ];
+
+/// Update entity (only published by the tray program, which can install).
+pub const UPDATE_KEY: &str = "update";
 
 fn config_topic(ids: &Ids, comp: &str, obj: &str) -> String {
     format!("{}/{comp}/claude_notify_mqtt_{}/{obj}/config", ids.discovery_prefix, ids.node)
@@ -113,7 +117,8 @@ pub fn legacy_topics(ids: &Ids) -> Vec<String> {
 /// All retained discovery configs (topic, payload).
 /// `direct`: hook-only mode – commands are sent retained and switches are
 /// optimistic, because no program listens permanently.
-pub fn discovery(ids: &Ids, direct: bool) -> Vec<(String, String)> {
+/// `tray`: also the update entity (the hook-only mode leaves it untouched).
+pub fn discovery(ids: &Ids, direct: bool, tray: bool) -> Vec<(String, String)> {
     let uid = format!("claude_notify_mqtt_{}", ids.node);
     let dev_slug = format!("claude_code_{}", ids.node);
     let device = json!({
@@ -209,6 +214,20 @@ pub fn discovery(ids: &Ids, direct: bool) -> Vec<(String, String)> {
             "optimistic": direct,
         }),
     );
+    if tray {
+        add(
+            "update",
+            UPDATE_KEY,
+            i18n::e_update(),
+            json!({
+                "state_topic": ids.t(UPDATE_KEY),
+                "command_topic": ids.t(&format!("{UPDATE_KEY}/set")),
+                "payload_install": "install",
+                "title": crate::APP_NAME,
+                "entity_category": "config",
+            }),
+        );
+    }
     out
 }
 

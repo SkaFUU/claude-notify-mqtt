@@ -144,6 +144,11 @@ pub fn message_box(t: &str) {
     eprintln!("{}: {t}", crate::APP_NAME);
 }
 
+/// No dialog toolkit here: the menu shows the choice instead.
+pub fn confirm(_t: &str) -> bool {
+    false
+}
+
 fn opener() -> &'static str {
     if cfg!(target_os = "macos") { "open" } else { "xdg-open" }
 }
@@ -164,8 +169,12 @@ pub fn set_clipboard(text: &str) -> bool {
 
 /// Starts this program again in its own session (not killed with the caller).
 pub fn spawn_detached(args: &[&str]) -> bool {
-    use std::os::unix::process::CommandExt;
     let Ok(exe) = std::env::current_exe() else { return false };
+    spawn_detached_path(&exe, args)
+}
+
+pub fn spawn_detached_path(exe: &Path, args: &[&str]) -> bool {
+    use std::os::unix::process::CommandExt;
     std::process::Command::new(exe)
         .args(args)
         .stdin(std::process::Stdio::null())

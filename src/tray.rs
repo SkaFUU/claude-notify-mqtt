@@ -10,6 +10,10 @@ use crate::ipc::HookMsg;
 use crate::mqtt::{self, Ids, Mqtt, Note};
 use crate::platform;
 use crate::text;
+use crate::update::{self, Release};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{TrayIcon, TrayIconBuilder};
 
@@ -38,6 +42,34 @@ pub enum UiEvent {
     Settings(ConnSettings),
     /// the settings file was changed outside (macOS/Linux editor)
     Reload,
+    Update(UpdNote),
+}
+
+pub enum UpdNote {
+    Checked { res: Result<Release, String>, manual: bool },
+    Installed(Result<PathBuf, String>),
+}
+
+type Post = Arc<dyn Fn(UiEvent) + Send + Sync>;
+
+/// Looks for updates 30 s after the start and then every 6 hours
+/// (only if `update_check` is on).
+fn update_timer(post: Post) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(30));
+        loop {
+            if config::load().update_check {
+                post(UiEvent::Update(UpdNote::Checked { res: update::latest(), manual: false }));
+            }
+            std::thread::sleep(Duration::from_secs(6 * 3600));
+        }
+    });
+}
+
+/// Message box in its own thread: the UI thread must not block in a modal
+/// loop while it holds the App (a nested event would find it borrowed).
+fn show_box(text: String) {
+    std::thread::spawn(move || platform::message_box(&text));
 }
 
 /// Polls the settings file; changes made outside (editor, `config set`) are applied.
@@ -60,6 +92,13 @@ pub enum Action {
     None,
     OpenSettings,
     Quit,
+    /// a new version was installed: end and start it from this path
+    Restart(PathBuf),
+}
+
+/// Starts the freshly installed program; it waits until this one has ended.
+pub fn start_new_version(exe: &std::path::Path) {
+    platform::spawn_detached_path(exe, &["--after-update"]);
 }
 
 enum Conn {
@@ -78,6 +117,16 @@ struct Items {
     mins: Vec<(u32, CheckMenuItem)>,
     autostart: CheckMenuItem,
     info: Vec<MenuItem>,
+    sess_sub: Submenu,
+    /// (name, item) of the session list
+    sess: Vec<(String, CheckMenuItem)>,
+    /// what the session list currently shows: (name, muted)
+    sess_key: Vec<(String, bool)>,
+    upd_sub: Submenu,
+    upd_info: MenuItem,
+    upd_install: MenuItem,
+    upd_auto_check: CheckMenuItem,
+    upd_auto: CheckMenuItem,
 }
 
 pub struct App {
@@ -90,11 +139,18 @@ pub struct App {
     conn: Conn,
     look: Option<Look>,
     core: Core,
+    post: Post,
+    /// newer, installable release
+    latest: Option<Release>,
+    updating: bool,
+    /// install automatically as soon as Claude is not working
+    pending_auto: bool,
 }
 
 impl App {
-    /// `post` delivers MQTT notes back to the UI thread.
+    /// `post` delivers events of other threads back to the UI thread.
     pub fn new(post: impl Fn(UiEvent) + Send + Sync + 'static) -> App {
+        let post: Post = Arc::new(post);
         let cfg = config::load();
         let ids = Ids::new(&cfg);
         let (menu, items) = build_menu(&cfg);
@@ -105,10 +161,32 @@ impl App {
             .with_icon(icons::icon(Look::Error))
             .build()
             .expect("tray icon");
-        let mqtt = Mqtt::new(move |n| post(UiEvent::Mqtt(n)));
-        let mut app = App { cfg, ids, mqtt, tray, menu, items, conn: Conn::Connecting, look: None, core: Core::new() };
+        let p = post.clone();
+        let mqtt = Mqtt::new(move |n| p(UiEvent::Mqtt(n)));
+        let mut core = Core::new();
+        // session list of the last run (names + times only)
+        if let Some(r) = std::fs::read(recent_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+            core.recent = r;
+        }
+        let mut app = App {
+            cfg,
+            ids,
+            mqtt,
+            tray,
+            menu,
+            items,
+            conn: Conn::Connecting,
+            look: None,
+            core,
+            post: post.clone(),
+            latest: None,
+            updating: false,
+            pending_auto: false,
+        };
         app.mqtt.start(&app.cfg, &app.ids);
         app.refresh_ui();
+        update::cleanup_old();
+        update_timer(post);
         app
     }
 
@@ -134,6 +212,12 @@ impl App {
                 }
                 let outs = self.core.on_hook(&m, &self.cfg, &self.ids);
                 self.send(&outs);
+                self.maybe_auto_install();
+            }
+            UiEvent::Update(n) => {
+                let a = self.on_update(n);
+                self.refresh_ui();
+                return a;
             }
             UiEvent::Mqtt(n) => self.on_mqtt(n),
             UiEvent::Menu(id) => return self.on_menu(&id),
@@ -204,7 +288,37 @@ impl App {
                 let want = self.items.autostart.is_checked();
                 if let Err(e) = platform::set_autostart(want) {
                     self.items.autostart.set_checked(!want);
-                    platform::message_box(&format!("{}: {e}", i18n::d_autostart_err()));
+                    show_box(format!("{}: {e}", i18n::d_autostart_err()));
+                }
+            }
+            "sess:all" => {
+                self.cfg.muted_sessions.clear();
+                config::save(&self.cfg);
+            }
+            "upd:check" => {
+                let post = self.post.clone();
+                std::thread::spawn(move || {
+                    post(UiEvent::Update(UpdNote::Checked { res: update::latest(), manual: true }));
+                });
+            }
+            "upd:install" => self.start_install(),
+            "upd:notes" => {
+                let url = match &self.latest {
+                    Some(r) if !r.url.is_empty() => r.url.clone(),
+                    _ => format!("{REPO_URL}/releases"),
+                };
+                platform::open_url(&url);
+            }
+            "upd:auto_check" => {
+                self.cfg.update_check = self.items.upd_auto_check.is_checked();
+                config::save(&self.cfg);
+            }
+            "upd:auto" => {
+                self.cfg.auto_update = self.items.upd_auto.is_checked();
+                config::save(&self.cfg);
+                if self.cfg.auto_update && self.latest.is_some() {
+                    self.pending_auto = true;
+                    self.maybe_auto_install();
                 }
             }
             "copy" => {
@@ -225,11 +339,88 @@ impl App {
                     self.cfg.done_min = m.min(240);
                     config::save(&self.cfg);
                     self.send(&[core::number_msg(&self.cfg, &self.ids)]);
+                } else if let Some(i) = id.strip_prefix("sess:").and_then(|v| v.parse::<usize>().ok()) {
+                    if let Some((name, it)) = self.items.sess.get(i) {
+                        let name = name.clone();
+                        let on = it.is_checked();
+                        if self.cfg.set_muted(&name, !on) {
+                            config::save(&self.cfg);
+                        }
+                    }
                 }
             }
         }
         self.refresh_ui();
         Action::None
+    }
+
+    fn update_out(&self) -> Out {
+        core::update_msg(&self.ids, self.latest.as_ref(), self.updating)
+    }
+
+    fn on_update(&mut self, n: UpdNote) -> Action {
+        match n {
+            UpdNote::Checked { res: Ok(r), manual } => {
+                if r.is_newer() && r.installable() {
+                    let v = r.version.clone();
+                    self.latest = Some(r);
+                    self.send(&[self.update_out()]);
+                    if self.cfg.auto_update {
+                        self.pending_auto = true;
+                        self.maybe_auto_install();
+                    } else if manual {
+                        // ask in a thread; "yes" comes back as a menu click
+                        let post = self.post.clone();
+                        let q = format!("{}?", i18n::upd_install(&v));
+                        std::thread::spawn(move || {
+                            if platform::confirm(&q) {
+                                post(UiEvent::Menu("upd:install".into()));
+                            }
+                        });
+                    }
+                } else {
+                    if !r.is_newer() && self.latest.is_some() {
+                        self.latest = None;
+                        self.send(&[self.update_out()]);
+                    }
+                    if manual {
+                        show_box(if r.is_newer() { i18n::upd_not_ready(&r.version) } else { i18n::upd_up_to_date(&update::current()) });
+                    }
+                }
+            }
+            UpdNote::Checked { res: Err(e), manual } => {
+                if manual {
+                    show_box(format!("{}: {e}", i18n::u_check_failed()));
+                }
+            }
+            UpdNote::Installed(Ok(exe)) => return Action::Restart(exe),
+            UpdNote::Installed(Err(e)) => {
+                self.updating = false;
+                self.send(&[self.update_out()]);
+                show_box(format!("{}: {e}", i18n::u_failed()));
+            }
+        }
+        Action::None
+    }
+
+    /// Automatic update, but never in the middle of Claude's work.
+    fn maybe_auto_install(&mut self) {
+        if self.pending_auto && self.cfg.auto_update && self.core.status != "working" {
+            self.pending_auto = false;
+            self.start_install();
+        }
+    }
+
+    fn start_install(&mut self) {
+        if self.updating {
+            return;
+        }
+        let Some(r) = self.latest.clone() else { return };
+        self.updating = true;
+        self.send(&[self.update_out()]);
+        let post = self.post.clone();
+        std::thread::spawn(move || post(UiEvent::Update(UpdNote::Installed(update::install(&r)))));
+        self.refresh_ui();
     }
 
     /// Change a switch from the menu, persist, update HA.
@@ -249,8 +440,9 @@ impl App {
             Note::Connected => {
                 self.conn = Conn::Connected;
                 let legacy = !self.cfg.legacy_cleaned;
-                let outs = self.core.connect_msgs(&self.cfg, &self.ids, legacy);
+                let outs = self.core.connect_msgs(&self.cfg, &self.ids, legacy, true);
                 self.send(&outs);
+                self.send(&[self.update_out()]);
                 if legacy {
                     self.cfg.legacy_cleaned = true;
                     config::save(&self.cfg);
@@ -259,6 +451,17 @@ impl App {
             }
             Note::Disconnected(e) => self.conn = Conn::Error(e),
             Note::Command { topic, payload } => {
+                if topic == self.ids.t(&format!("{}/set", mqtt::UPDATE_KEY)) {
+                    // "install" from the HA update entity
+                    if payload.trim().is_empty() {
+                        return;
+                    }
+                    self.send(&[Out { topic, payload: String::new(), retain: true }]);
+                    if payload.trim() == "install" {
+                        self.start_install();
+                    }
+                    return;
+                }
                 if let Some(outs) = core::apply_command(&mut self.cfg, &self.ids, &topic, &payload) {
                     config::save(&self.cfg);
                     self.send(&outs);
@@ -324,12 +527,88 @@ impl App {
         for (it, line) in self.items.info.iter().zip(self.info_lines()) {
             it.set_text(line);
         }
+        self.refresh_sessions();
+        let latest = self.latest.as_ref().map(|r| r.version.as_str());
+        self.items.upd_sub.set_text(i18n::upd_menu(latest));
+        self.items.upd_info.set_text(i18n::upd_installed(&update::current(), latest));
+        match (latest, self.updating) {
+            (_, true) => {
+                self.items.upd_install.set_text(i18n::m_upd_installing());
+                self.items.upd_install.set_enabled(false);
+            }
+            (Some(v), false) => {
+                self.items.upd_install.set_text(i18n::upd_install(v));
+                self.items.upd_install.set_enabled(true);
+            }
+            (None, false) => {
+                self.items.upd_install.set_text(i18n::upd_none());
+                self.items.upd_install.set_enabled(false);
+            }
+        }
+        self.items.upd_auto_check.set_checked(self.cfg.update_check);
+        self.items.upd_auto.set_checked(self.cfg.auto_update);
         let notif = if self.cfg.enabled { i18n::s_notif_on() } else { i18n::s_notif_off() };
         let tip = format!("{} – {notif}\n{conn}\n{st}", crate::APP_NAME);
         let _ = self.tray.set_tooltip(Some(text::shorten(&tip, 120)));
         #[cfg(windows)]
         crate::settings::set_info(&conn);
     }
+
+    /// Session list: recently active sessions plus muted ones. Rebuilt only
+    /// when names or muted states change.
+    fn refresh_sessions(&mut self) {
+        let mut names = self.core.recent_names();
+        for m in &self.cfg.muted_sessions {
+            if !names.contains(m) {
+                names.push(m.clone());
+            }
+        }
+        let key: Vec<(String, bool)> = names.iter().map(|n| (n.clone(), self.cfg.is_muted(n))).collect();
+        self.items.sess_sub.set_text(i18n::sessions_label(self.cfg.muted_sessions.len()));
+        if key == self.items.sess_key {
+            return;
+        }
+        let sub = &self.items.sess_sub;
+        for it in sub.items() {
+            let _ = if let Some(x) = it.as_check_menuitem() {
+                sub.remove(x)
+            } else if let Some(x) = it.as_menuitem() {
+                sub.remove(x)
+            } else if let Some(x) = it.as_predefined_menuitem() {
+                sub.remove(x)
+            } else {
+                Ok(())
+            };
+        }
+        self.items.sess.clear();
+        if key.is_empty() {
+            let _ = sub.append(&MenuItem::with_id("sess:none", i18n::m_sess_none(), false, None));
+        } else {
+            let _ = sub.append(&MenuItem::with_id("sess:hint", i18n::m_sess_hint(), false, None));
+            let _ = sub.append(&PredefinedMenuItem::separator());
+            for (i, (name, muted)) in key.iter().enumerate() {
+                let label = text::shorten(name, 50);
+                // "&" would become a keyboard shortcut in Windows menus
+                let label = if cfg!(windows) { label.replace('&', "&&") } else { label };
+                let it = CheckMenuItem::with_id(format!("sess:{i}"), label, true, !muted, None);
+                let _ = sub.append(&it);
+                self.items.sess.push((name.clone(), it));
+            }
+            if key.iter().any(|(_, m)| *m) {
+                let _ = sub.append(&PredefinedMenuItem::separator());
+                let _ = sub.append(&MenuItem::with_id("sess:all", i18n::m_sess_all(), true, None));
+            }
+        }
+        self.items.sess_key = key;
+        if let Ok(b) = serde_json::to_vec(&self.core.recent) {
+            let _ = std::fs::create_dir_all(config::dir());
+            let _ = std::fs::write(recent_path(), b);
+        }
+    }
+}
+
+fn recent_path() -> PathBuf {
+    config::dir().join("sessions.json")
 }
 
 fn build_menu(cfg: &Config) -> (Menu, Items) {
@@ -354,6 +633,22 @@ fn build_menu(cfg: &Config) -> (Menu, Items) {
         &MenuItem::with_id("test:waiting", i18n::m_test_waiting(), true, None),
         &MenuItem::with_id("test:done", i18n::m_test_done(), true, None),
     ]);
+    // filled by refresh_sessions
+    let sess_sub = Submenu::new(i18n::m_sessions(), true);
+    let upd_sub = Submenu::new(i18n::m_updates(), true);
+    let upd_info = MenuItem::with_id("upd:info", "…", false, None);
+    let upd_install = MenuItem::with_id("upd:install", i18n::upd_none(), false, None);
+    let upd_auto_check = CheckMenuItem::with_id("upd:auto_check", i18n::m_upd_auto_check(), true, cfg.update_check, None);
+    let upd_auto = CheckMenuItem::with_id("upd:auto", i18n::m_upd_auto(), true, cfg.auto_update, None);
+    let _ = upd_sub.append_items(&[
+        &upd_info,
+        &upd_install,
+        &MenuItem::with_id("upd:check", i18n::m_upd_check(), true, None),
+        &MenuItem::with_id("upd:notes", i18n::m_upd_notes(), true, None),
+        &PredefinedMenuItem::separator(),
+        &upd_auto_check,
+        &upd_auto,
+    ]);
     let settings_label = if cfg!(windows) { i18n::m_settings() } else { i18n::m_edit_config() };
     let settings = MenuItem::with_id("settings", settings_label, true, None);
     let autostart_label = if cfg!(windows) { i18n::m_autostart_win() } else { i18n::m_autostart_unix() };
@@ -377,13 +672,35 @@ fn build_menu(cfg: &Config) -> (Menu, Items) {
         &enabled,
         &ev_sub,
         &min_sub,
+        &sess_sub,
         &test_sub,
         &PredefinedMenuItem::separator(),
         &settings,
         &autostart,
+        &upd_sub,
         &info_sub,
         &PredefinedMenuItem::separator(),
         &quit,
     ]);
-    (menu, Items { conn, status, enabled, waiting, done, min_sub, mins, autostart, info })
+    let items = Items {
+        conn,
+        status,
+        enabled,
+        waiting,
+        done,
+        min_sub,
+        mins,
+        autostart,
+        info,
+        sess_sub,
+        sess: Vec::new(),
+        // differs from every real list -> first refresh builds the submenu
+        sess_key: vec![(String::new(), true)],
+        upd_sub,
+        upd_info,
+        upd_install,
+        upd_auto_check,
+        upd_auto,
+    };
+    (menu, items)
 }

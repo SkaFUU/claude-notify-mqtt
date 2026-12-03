@@ -59,6 +59,8 @@ pub struct Core {
     pub last_ev: HashMap<String, String>,
     /// session id -> (custom title, transcript bytes already scanned)
     pub titles: HashMap<String, (String, u64)>,
+    /// session name -> last activity (for the session list in the menu)
+    pub recent: HashMap<String, u64>,
 }
 
 impl Core {
@@ -127,6 +129,26 @@ impl Core {
         t
     }
 
+    fn note_recent(&mut self, name: &str) {
+        if name.is_empty() || name == "?" {
+            return;
+        }
+        self.recent.insert(name.to_string(), now_secs());
+        while self.recent.len() > 30 {
+            let Some(oldest) = self.recent.iter().min_by_key(|(_, t)| **t).map(|(n, _)| n.clone()) else { break };
+            self.recent.remove(&oldest);
+        }
+    }
+
+    /// Session names active in the last 14 days, newest first (at most 15).
+    pub fn recent_names(&self) -> Vec<String> {
+        let now = now_secs();
+        let mut v: Vec<(&String, &u64)> =
+            self.recent.iter().filter(|(_, t)| now.saturating_sub(**t) < 14 * 24 * 3600).collect();
+        v.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+        v.into_iter().take(15).map(|(n, _)| n.clone()).collect()
+    }
+
     pub fn status_msgs(&self, ids: &Ids) -> Vec<Out> {
         vec![
             out(ids.t("status"), self.status.clone(), true),
@@ -150,10 +172,10 @@ impl Core {
 
     /// Everything to publish right after connecting.
     /// `legacy`: also remove the HA device of the predecessor "claude-melder".
-    pub fn connect_msgs(&self, cfg: &Config, ids: &Ids, legacy: bool) -> Vec<Out> {
+    pub fn connect_msgs(&self, cfg: &Config, ids: &Ids, legacy: bool, tray: bool) -> Vec<Out> {
         let mut v = vec![out(ids.avail(), "online", true)];
         if cfg.discovery {
-            for (t, p) in mqtt::discovery(ids, cfg.direct) {
+            for (t, p) in mqtt::discovery(ids, cfg.direct, tray) {
                 v.push(out(t, p, true));
             }
         } else {
@@ -176,11 +198,26 @@ impl Core {
         let project = if m.cwd.is_empty() { "?".to_string() } else { text::project_name(&m.cwd) };
         let short_sid: String = sid.chars().take(8).collect();
         let mut v = Vec::new();
-        if m.ev.starts_with("test-") {
-            self.session_title.clear();
-        } else {
-            self.session_title = self.update_title(m);
+        let real = matches!(m.ev.as_str(), "prompt" | "notification" | "stop");
+        let title = if real { self.update_title(m) } else { String::new() };
+        if real {
+            let name = if title.is_empty() { project.clone() } else { title.clone() };
+            self.note_recent(&name);
+            if cfg.is_muted(&name) {
+                // muted session: keep the bookkeeping, publish nothing
+                match m.ev.as_str() {
+                    "prompt" => {
+                        self.starts.insert(sid, now_secs());
+                    }
+                    "stop" => {
+                        self.starts.remove(&sid);
+                    }
+                    _ => {}
+                }
+                return v;
+            }
         }
+        self.session_title = title;
         match m.ev.as_str() {
             "prompt" => {
                 self.starts.insert(sid.clone(), now_secs());
@@ -304,6 +341,28 @@ pub fn number_msg(cfg: &Config, ids: &Ids) -> Out {
     out(ids.t(mqtt::NUMBER_KEY), cfg.done_min.to_string(), true)
 }
 
+/// State of the HA update entity. `latest`: a newer, installable release.
+pub fn update_msg(ids: &Ids, latest: Option<&crate::update::Release>, in_progress: bool) -> Out {
+    let cur = crate::update::current();
+    let releases = format!("https://github.com/{}/releases", crate::update::REPO);
+    let j = match latest {
+        Some(r) => json!({
+            "installed_version": cur,
+            "latest_version": r.version,
+            "release_url": if r.url.is_empty() { releases } else { r.url.clone() },
+            "release_summary": text::shorten(&r.notes, 250),
+            "in_progress": in_progress,
+        }),
+        None => json!({
+            "installed_version": cur,
+            "latest_version": cur,
+            "release_url": releases,
+            "in_progress": in_progress,
+        }),
+    };
+    out(ids.t(mqtt::UPDATE_KEY), j.to_string(), true)
+}
+
 /// Home Assistant automation template for this PC (YAML), ready to paste.
 pub fn automation_yaml(ids: &Ids) -> String {
     let ent = format!("event.claude_code_{}_event", ids.node);
@@ -407,6 +466,22 @@ mod tests {
         let v = c.on_hook(&msg("stop", "other"), &cfg, &ids);
         let ev = v.iter().find(|o| o.topic == "b/pc/event").unwrap();
         assert!(ev.payload.contains("\"title\":\"✅ proj:"));
+    }
+
+    #[test]
+    fn muted_session_is_silent() {
+        let ids = ids();
+        let mut cfg = Config::default();
+        cfg.set_muted("proj", true);
+        let mut c = Core::new();
+        assert!(c.on_hook(&msg("prompt", "s"), &cfg, &ids).is_empty());
+        assert!(c.on_hook(&msg("stop", "s"), &cfg, &ids).is_empty());
+        assert_eq!(c.status, "idle");
+        assert_eq!(c.recent_names(), ["proj"]);
+        // test messages are never muted
+        assert_eq!(events(&c.on_hook(&msg("test-done", ""), &cfg, &ids)), ["done"]);
+        cfg.set_muted("proj", false);
+        assert_eq!(events(&c.on_hook(&msg("stop", "s"), &cfg, &ids)), ["done"]);
     }
 
     #[test]

@@ -41,6 +41,12 @@ pub struct Config {
     pub done_min: u32,
     /// set after old claude-melder discovery topics were removed once
     pub legacy_cleaned: bool,
+    /// session names (renamed title or project) that send no notifications
+    pub muted_sessions: Vec<String>,
+    /// look for a new version on GitHub (tray program, every 6 h)
+    pub update_check: bool,
+    /// install new versions by itself (tray program, while Claude is not working)
+    pub auto_update: bool,
 }
 
 impl Default for Config {
@@ -62,6 +68,9 @@ impl Default for Config {
             notify_done: true,
             done_min: 2,
             legacy_cleaned: false,
+            muted_sessions: Vec::new(),
+            update_check: true,
+            auto_update: false,
         }
     }
 }
@@ -178,9 +187,32 @@ impl Config {
             "done_min" | "done_after_min" => {
                 self.done_min = val.trim().parse::<u32>().map_err(|_| "done_min: number expected".to_string())?.min(240)
             }
+            "muted_sessions" => {
+                self.muted_sessions = val.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+            }
+            "update_check" => self.update_check = b(val)?,
+            "auto_update" => self.auto_update = b(val)?,
             _ => return Err(format!("unknown key: {key}")),
         }
         Ok(())
+    }
+
+    pub fn is_muted(&self, name: &str) -> bool {
+        !name.is_empty() && self.muted_sessions.iter().any(|m| m == name)
+    }
+
+    /// Mutes or unmutes a session name. Returns true if something changed.
+    pub fn set_muted(&mut self, name: &str, muted: bool) -> bool {
+        let name = name.trim();
+        if name.is_empty() || self.is_muted(name) == muted {
+            return false;
+        }
+        if muted {
+            self.muted_sessions.push(name.to_string());
+        } else {
+            self.muted_sessions.retain(|m| m != name);
+        }
+        true
     }
 
     /// Printable settings (password hidden).

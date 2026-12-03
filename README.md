@@ -28,8 +28,10 @@ In **hook-only** mode each event opens a short MQTT session in the background (�
 - **"Done" only after X minutes of work**, so quick answers don't buzz your phone. Default: 2 minutes.
 - **Home Assistant discovery** (on by default, switchable). A device *Claude Code (&lt;PC&gt;)* appears with sensors, an event entity, switches and a number. Plain MQTT works too (Node-RED, ioBroker, openHAB …).
 - **Ready-made automation**: the tray menu copies a Home Assistant automation for this PC (*Info / topics → Copy HA automation*). The command `claude-notify-mqtt automation` prints it.
+- **Choose sessions**: the *Sessions* menu lists the sessions of the last 14 days. Untick one and it sends nothing more (no status, no event), e.g. only *AgrarOpen Planning* buzzes your phone. Command line: `claude-notify-mqtt mute "<name>"` / `unmute`.
+- **Updates in the app**: the tray program checks GitHub for a new release (at start and every 6 hours). *Updates → Install* downloads it, checks the SHA-256 sum and restarts with the new version. Optional: install automatically (never while Claude is working). Home Assistant shows an **update entity** and can install from there. Command line: `claude-notify-mqtt update`.
 - **Test notification** from the menu or with `claude-notify-mqtt test`.
-- **Privacy**: only the project name (git repo or folder name), the session name if you renamed the session, and the first sentence of Claude's last answer are sent. Markdown and code are stripped, paths are cut down to file names, and the text is limited to 120 characters. Prompts, file contents and full paths are never sent.
+- **Privacy**: only the project name (git repo or folder name), the session name if you renamed the session, and the first sentence of Claude's last answer are sent. Markdown and code are stripped, paths are cut down to file names, and the text is limited to 120 characters. Prompts, file contents and full paths are never sent. The update check only asks the GitHub API for the latest release; switch it off with `update_check=false`.
 - **Password storage**: on Windows it is encrypted with DPAPI. On macOS/Linux the settings file is readable only by you (mode 0600).
 - English and German UI, following the system language.
 
@@ -92,6 +94,8 @@ The hooks use the exec form (path of the program + `args`), so no shell is invol
 | `discovery`, `discovery_prefix` | `true`, `homeassistant` | Home Assistant discovery |
 | `direct` | Windows `false`, else `true` | hook-only mode when no tray program runs |
 | `notifications`, `notify_waiting`, `notify_done`, `done_min` | `true`, `true`, `true`, `2` | the switches (also in menu and HA) |
+| `muted_sessions` | empty | session names that send nothing (`config set muted_sessions="A,B"`, or the *Sessions* menu) |
+| `update_check`, `auto_update` | `true`, `false` | look for new releases / install them automatically (tray program) |
 
 Ways to change them:
 - **Windows**: the settings window.
@@ -117,6 +121,7 @@ You need the **Mosquitto broker** add-on and the **MQTT** integration. Create a 
 | `switch.claude_code_<pc>_notifications` | master on/off |
 | `switch.claude_code_<pc>_notify_waiting` / `_notify_done` | which events are reported |
 | `number.claude_code_<pc>_done_after_min` | minimum working minutes before `done` (0–240) |
+| `update.claude_code_<pc>_update` | installed / latest version, *Install* button (tray program only) |
 
 The **event** fires only when all three hold:
 - notifications are on
@@ -173,6 +178,8 @@ actions:
 | `<base>/notifications`, `<base>/notify_waiting`, `<base>/notify_done` | `ON` / `OFF` | yes |
 | `<base>/done_after_min` | minutes | yes |
 | `<base>/<switch or done_after_min>/set` | commands (`ON`/`OFF`, number). Retained commands are applied once and then cleared. | – |
+| `<base>/update` | JSON: `installed_version`, `latest_version`, `release_url`, `release_summary`, `in_progress` (tray program) | yes |
+| `<base>/update/set` | `install` installs the latest release | – |
 
 In hook-only mode Home Assistant sends the commands retained and shows the switches optimistically. The commands are applied on the next event.
 
@@ -187,6 +194,9 @@ claude-notify-mqtt config set key=value …   change settings
 claude-notify-mqtt config password          read the MQTT password from stdin
 claude-notify-mqtt test [waiting|done]      send a test notification (ignores the switches)
 claude-notify-mqtt automation               print the Home Assistant automation template
+claude-notify-mqtt mute "<session name>"    no notifications from this session
+claude-notify-mqtt unmute ["<session name>"]  notifications again (no name = all)
+claude-notify-mqtt update [--check]         install the latest release from GitHub (restarts the tray program)
 claude-notify-mqtt quit                     end a running tray program cleanly
 claude-notify-mqtt hook <prompt|notification|stop>   used by Claude Code (hook JSON on stdin)
 ```
@@ -250,9 +260,13 @@ Titel und Text kommen schon fertig auf Deutsch, z. B. „✅ mein-projekt: ferti
 
 **Umbenannte Sitzungen**: Hast du eine Claude-Sitzung umbenannt (z. B. „AgrarOpen Planung“), steht dieser Name im Titel der Meldung statt des Projektnamens. So lassen sich mehrere Sitzungen desselben Projekts unterscheiden.
 
+**Sessions auswählen**: Das Menü *Sessions* zeigt die Sitzungen der letzten 14 Tage. Ohne Haken sendet eine Sitzung nichts mehr, z. B. meldet nur „AgrarOpen Planung“ aufs Handy. Per Befehl: `claude-notify-mqtt mute "<Name>"` / `unmute`.
+
+**Updates**: Das Taskleisten-Programm schaut beim Start und alle 6 Stunden auf GitHub nach einer neuen Version. *Updates → Installieren* lädt sie, prüft die SHA-256-Summe und startet die neue Version. Optional automatisch (nie während Claude arbeitet). In Home Assistant erscheint eine Update-Entität, über die man ebenfalls installieren kann. Per Befehl: `claude-notify-mqtt update`.
+
 **Testen**: im Menü *Testmeldung senden* wählen oder `claude-notify-mqtt test` ausführen.
 
-**Datenschutz**: Übertragen werden nur der Projektname, der Sitzungsname (falls umbenannt) und der erste Satz von Claudes letzter Antwort. Markdown und Code werden entfernt, Pfade auf den Dateinamen gekürzt, der Text auf höchstens 120 Zeichen begrenzt. Keine Prompts, keine Dateiinhalte, keine Pfade.
+**Datenschutz**: Übertragen werden nur der Projektname, der Sitzungsname (falls umbenannt) und der erste Satz von Claudes letzter Antwort. Markdown und Code werden entfernt, Pfade auf den Dateinamen gekürzt, der Text auf höchstens 120 Zeichen begrenzt. Keine Prompts, keine Dateiinhalte, keine Pfade. Die Update-Prüfung fragt nur die GitHub-API nach der neuesten Version (abschaltbar mit `update_check=false`).
 
 **Umstieg von „Claude-Melder“ (0.1.0)**:
 - Die Einstellungen werden übernommen.

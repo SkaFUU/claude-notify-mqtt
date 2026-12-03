@@ -17,12 +17,17 @@ fn open_settings(cfg: &config::Config) {
     crate::platform::open_file(&config::path());
 }
 
-pub fn run() {
-    let bound = match crate::ipc::bind_or_running() {
-        Ok(b) => b,
-        Err(()) => {
-            eprintln!("{}: already running", crate::APP_NAME);
-            return;
+/// `wait`: started by an update – the old version may still be ending.
+pub fn run(wait: bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let bound = loop {
+        match crate::ipc::bind_or_running() {
+            Ok(b) => break b,
+            Err(()) if wait && std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(250)),
+            Err(()) => {
+                eprintln!("{}: already running", crate::APP_NAME);
+                return;
+            }
         }
     };
     #[allow(unused_mut)]
@@ -83,6 +88,13 @@ pub fn run() {
                         Action::Quit => {
                             a.shutdown();
                             crate::ipc::cleanup();
+                            app = None;
+                            *control_flow = ControlFlow::Exit;
+                        }
+                        Action::Restart(exe) => {
+                            a.shutdown();
+                            crate::ipc::cleanup();
+                            crate::tray::start_new_version(&exe);
                             app = None;
                             *control_flow = ControlFlow::Exit;
                         }

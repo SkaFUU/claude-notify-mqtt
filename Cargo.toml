@@ -1,6 +1,6 @@
 [package]
 name = "claude-notify-mqtt"
-version = "0.3.1"
+version = "0.4.0"
 description = "Claude Code notifications (done / waiting for input) via MQTT, with Home Assistant discovery"
 license = "MIT"
 repository = "https://github.com/SkaFUU/claude-notify-mqtt"
@@ -16,6 +16,8 @@ base64 = "0.23.1"
 rumqttc = { version = "0.25.1", default-features = false, features = ["use-native-tls"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
+sha2 = "0.11.3"
+ureq = { version = "3.5.2", default-features = false, features = ["native-tls-no-default"] }
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = { version = "0.26.1", default-features = false, optional = true }

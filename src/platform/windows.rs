@@ -115,6 +115,12 @@ pub fn message_box(t: &str) {
     unsafe { MessageBoxW(std::ptr::null_mut(), wide(t).as_ptr(), wide(crate::APP_NAME).as_ptr(), MB_ICONWARNING) };
 }
 
+/// Yes/no question. true = yes.
+pub fn confirm(t: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONQUESTION, MB_YESNO, MessageBoxW};
+    unsafe { MessageBoxW(std::ptr::null_mut(), wide(t).as_ptr(), wide(crate::APP_NAME).as_ptr(), MB_YESNO | MB_ICONQUESTION) == IDYES }
+}
+
 pub fn open_url(url: &str) {
     unsafe {
         windows_sys::Win32::UI::Shell::ShellExecuteW(
@@ -160,13 +166,17 @@ pub fn set_clipboard(text: &str) -> bool {
 
 /// Starts this exe again, fully detached (no console, not waited for).
 pub fn spawn_detached(args: &[&str]) -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    spawn_detached_path(&exe, args)
+}
+
+pub fn spawn_detached_path(exe: &std::path::Path, args: &[&str]) -> bool {
     use std::os::windows::process::CommandExt;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-    let Ok(exe) = std::env::current_exe() else { return false };
     let mk = |flags: u32| {
-        std::process::Command::new(&exe)
+        std::process::Command::new(exe)
             .args(args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())

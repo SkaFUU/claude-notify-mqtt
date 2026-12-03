@@ -52,12 +52,27 @@ fn single_instance() -> bool {
     use windows_sys::Win32::System::Threading::CreateMutexW;
     let name = wide(&format!("Local\\claude-notify-mqtt{}", crate::ipc::instance_suffix()));
     let h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-    !h.is_null() && unsafe { GetLastError() } != ERROR_ALREADY_EXISTS
+    if h.is_null() {
+        return false;
+    }
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        // our handle would keep the mutex alive: close it before trying again
+        unsafe { CloseHandle(h) };
+        return false;
+    }
+    true
 }
 
-pub fn run() {
-    if !single_instance() {
-        return;
+static RESTART: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+/// `wait`: started by an update – the old version is still ending.
+pub fn run(wait: bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !single_instance() {
+        if !wait || std::time::Instant::now() > deadline {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
     }
     let (tx, rx) = channel();
     let _ = TX.set(Mutex::new(tx));
@@ -117,6 +132,9 @@ pub fn run() {
             app.shutdown();
         }
     });
+    if let Some(exe) = RESTART.lock().ok().and_then(|mut r| r.take()) {
+        crate::tray::start_new_version(&exe);
+    }
 }
 
 fn msg_window_title() -> String {
@@ -218,6 +236,12 @@ fn drain() {
                 settings::open(&cfg, &info, true, |s| post(UiEvent::Settings(s)));
             }
             Some(Action::Quit) => unsafe { PostQuitMessage(0) },
+            Some(Action::Restart(exe)) => {
+                if let Ok(mut r) = RESTART.lock() {
+                    *r = Some(exe);
+                }
+                unsafe { PostQuitMessage(0) }
+            }
             _ => {}
         }
     }
