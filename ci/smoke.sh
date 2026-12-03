@@ -49,8 +49,9 @@ if [ "$TRAY" = "tray" ]; then
   kill -0 $TPID || { cat "$WORK/tray.log"; fail "tray program exited"; }
   "$BIN" test waiting | tee "$WORK/out2.txt"
   grep -q 'running tray program' "$WORK/out2.txt" || { cat "$WORK/tray.log"; fail "test did not go through the tray program"; }
-  sleep 1
-  grep -q 'event .*"event_type":"waiting"' "$LOG" || fail "tray event"
+  # slow runners: the tray may still be connecting – wait up to 15 s
+  for _ in $(seq 1 75); do grep -q 'event .*"event_type":"waiting"' "$LOG" && break; sleep 0.2; done
+  grep -q 'event .*"event_type":"waiting"' "$LOG" || { cat "$WORK/tray.log"; fail "tray event"; }
   "$BIN" quit
   for _ in $(seq 1 25); do kill -0 $TPID 2>/dev/null || break; sleep 0.2; done
   kill -0 $TPID 2>/dev/null && fail "tray did not quit"
