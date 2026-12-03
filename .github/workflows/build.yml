@@ -26,7 +26,7 @@ jobs:
             os: macos-latest
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.name == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
@@ -87,23 +87,25 @@ jobs:
           chmod +x ci/smoke.sh
           ci/smoke.sh ./claude-notify-mqtt target/release/examples/testbroker tray
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
           path: dist/*
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    # download + checksums run on every push (tests this job), upload only for tags
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
       - name: Checksums
-        run: cd dist && sha256sum * > SHA256SUMS.txt
+        # 6 program files + SHA256SUMS.txt, otherwise a build is missing
+        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt && test "$(ls | wc -l)" -eq 7
       - name: Upload to the release
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
