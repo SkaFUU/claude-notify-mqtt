@@ -23,7 +23,9 @@ jobs:
           - name: linux-arm64
             os: ubuntu-22.04-arm
           - name: macos
-            os: macos-latest
+            # arm64 macOS runners were often not available (job cancelled after
+            # 15 min in the queue); the universal build works on Intel as well
+            os: macos-15-intel
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
