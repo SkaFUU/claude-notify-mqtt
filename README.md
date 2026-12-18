@@ -174,9 +174,89 @@ actions:
 
 When you are away from the PC, Claude can ask for permissions on your phone. The question shows **Allow** and **Deny** buttons.
 
-1. Tray menu **Answer from the phone → Switch on**, or `claude-notify-mqtt config set remote_answer=true`. This also registers the `PermissionRequest` hook (start new Claude Code sessions afterwards).
-2. Menu **Answer from the phone → Copy HA automation for answers**, or `claude-notify-mqtt automation answers`. Paste it in Home Assistant as a new automation and replace `notify.mobile_app_YOUR_PHONE` (2×).
-3. When you leave, switch on **Away**: in the menu, with `switch.claude_code_<pc>_away` in Home Assistant (e.g. by an automation when you leave home), or automatically after X minutes without input (*Away automatically after*, Windows).
+**Setup (once)**
+
+You need the Home Assistant **Companion app** on your phone (Android or iOS), the normal setup above, and version 0.5.0 or newer.
+
+1. **Switch it on**: tray menu **Answer from the phone → Switch on**. Without the tray program: `claude-notify-mqtt config set remote_answer=true` and then `claude-notify-mqtt install-hooks`. This registers the `PermissionRequest` hook. **Restart your Claude Code sessions** afterwards; running sessions don't know the new hook.
+2. **Optional: show the command**: menu **Include command / file name** (`send_details=true`). Without it the phone shows only the session name and the tool (e.g. `Bash`).
+3. **Automation in Home Assistant**: menu **Answer from the phone → Copy HA automation for answers**, or `claude-notify-mqtt automation answers`. In Home Assistant: *Settings → Automations → Create automation → ⋮ → Edit in YAML*, replace everything with the template, replace `notify.mobile_app_YOUR_PHONE` (2×) with your phone (*Developer tools → Actions*, type `notify.mobile_app`), save. The template already contains your PC's topics.
+4. **Test**: switch on *Away* (menu or Home Assistant) and let Claude do something that needs permission, e.g. ask it to run `git status`. The question appears on the phone; tap *Allow*. Switch *Away* off again.
+
+**Daily use**: when you leave, switch on **Away**:
+- tray menu **Answer from the phone → Away**,
+- `switch.claude_code_<pc>_away` in Home Assistant (dashboard, or an automation, see below),
+- or automatically after X minutes without keyboard/mouse input (menu *Away automatically after*, Windows; it switches off again when you are back).
+
+While *away* is off, nothing changes: the normal dialog appears at once.
+
+<details>
+<summary>Template: answer automation (generated for a PC named <code>mypc</code>)</summary>
+
+```yaml
+alias: Claude Code → phone (answers)
+description: Allow or deny Claude Code permission requests on the phone
+mode: parallel
+triggers:
+  - trigger: mqtt
+    topic: claude_notify_mqtt/mypc/request
+    id: request
+  - trigger: event
+    event_type: mobile_app_notification_action
+    id: action
+actions:
+  # replace notify.mobile_app_YOUR_PHONE (2×)
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: request
+          - "{{ trigger.payload_json.kind == 'permission' }}"
+        sequence:
+          - action: notify.mobile_app_YOUR_PHONE
+            data:
+              title: "{{ trigger.payload_json.title }}"
+              message: "{{ trigger.payload_json.message }}"
+              data:
+                tag: "{{ trigger.payload_json.tag }}"
+                actions: "{{ trigger.payload_json.actions }}"
+      - conditions:
+          - condition: trigger
+            id: request
+          - "{{ trigger.payload_json.kind == 'closed' }}"
+        sequence:
+          - action: notify.mobile_app_YOUR_PHONE
+            data:
+              message: clear_notification
+              data:
+                tag: "{{ trigger.payload_json.tag }}"
+      - conditions:
+          - condition: trigger
+            id: action
+          - "{{ trigger.event.data.action.startswith('CLNM|mypc|') }}"
+        sequence:
+          - action: mqtt.publish
+            data:
+              topic: "claude_notify_mqtt/mypc/answer/{{ trigger.event.data.action.split('|')[2] }}"
+              payload: "{{ trigger.event.data.action.split('|')[3] }}"
+```
+
+Better copy it from the menu: it then holds your own PC name.
+</details>
+
+<details>
+<summary>Example: away when you leave home</summary>
+
+```yaml
+alias: Claude Code away when leaving home
+triggers:
+  - trigger: state
+    entity_id: person.YOU
+actions:
+  - action: "switch.turn_{{ 'off' if trigger.to_state.state == 'home' else 'on' }}"
+    target:
+      entity_id: switch.claude_code_mypc_away
+```
+</details>
 
 How it works:
 - Only while *away* does the hook wait for the phone. Otherwise it returns at once and the normal dialog appears.
@@ -313,10 +393,15 @@ Titel und Text kommen schon fertig auf Deutsch, z. B. „✅ mein-projekt: ferti
 
 **Updates**: Das Taskleisten-Programm schaut beim Start und alle 6 Stunden auf GitHub nach einer neuen Version. *Updates → Installieren* lädt sie, prüft die SHA-256-Summe und startet die neue Version. Optional automatisch (nie während Claude arbeitet). In Home Assistant erscheint eine Update-Entität, über die man ebenfalls installieren kann. Per Befehl: `claude-notify-mqtt update`.
 
-**Vom Handy antworten** (optional, ab 0.5.0): Bist du *abwesend*, kommen Freigabe-Fragen mit den Knöpfen **Erlauben / Ablehnen** aufs Handy.
-1. Im Menü *Vom Handy antworten → Einschalten* wählen. Das trägt auch den `PermissionRequest`-Hook ein; danach neue Claude-Sitzungen starten.
-2. *HA-Automatisierung für Antworten kopieren* (oder `claude-notify-mqtt automation answers`), in Home Assistant einfügen und `notify.mobile_app_DEIN_HANDY` ersetzen (2×).
-3. *Abwesend* einschalten: im Menü, über `switch.claude_code_<pc>_away` in Home Assistant (z. B. per Automatisierung beim Verlassen des Hauses) oder automatisch nach X Minuten ohne Eingabe (Windows).
+**Vom Handy antworten** (optional, ab 0.5.0): Bist du *abwesend*, kommen Freigabe-Fragen mit den Knöpfen **Erlauben / Ablehnen** aufs Handy. Du brauchst dafür die Home-Assistant-**Companion-App** am Handy.
+
+Einrichten (einmalig):
+1. **Einschalten**: im Menü *Vom Handy antworten → Einschalten* wählen. Ohne Taskleisten-Programm: `claude-notify-mqtt config set remote_answer=true`, dann `claude-notify-mqtt install-hooks`. Das trägt den `PermissionRequest`-Hook ein. **Danach die Claude-Sitzungen neu starten**, laufende Sitzungen kennen den Hook noch nicht.
+2. **Optional Befehl anzeigen**: *Befehl / Dateiname mitsenden* anhaken (`send_details=true`). Ohne das zeigt das Handy nur Sitzungsname und Werkzeug (z. B. `Bash`).
+3. **Automatisierung in Home Assistant**: *Vom Handy antworten → HA-Automatisierung für Antworten kopieren* (oder `claude-notify-mqtt automation answers`). In Home Assistant *Einstellungen → Automatisierungen → Automatisierung erstellen → ⋮ → In YAML bearbeiten*, alles durch die Vorlage ersetzen, `notify.mobile_app_DEIN_HANDY` an beiden Stellen durch dein Handy ersetzen (*Entwicklerwerkzeuge → Aktionen*, `notify.mobile_app` eintippen), speichern. Die Topics deines PCs sind schon eingetragen.
+4. **Testen**: *Abwesend* einschalten und Claude etwas tun lassen, das eine Freigabe braucht, z. B. `git status` ausführen lassen. Am Handy *Erlauben* tippen. Danach *Abwesend* wieder aus.
+
+Im Alltag beim Weggehen *Abwesend* einschalten: im Menü, über `switch.claude_code_<pc>_away` in Home Assistant (z. B. per Automatisierung beim Verlassen des Hauses, Beispiel oben im englischen Abschnitt) oder automatisch nach X Minuten ohne Eingabe (Windows; schaltet sich bei Rückkehr wieder aus). Ist *Abwesend* aus, ändert sich nichts: Der normale Dialog kommt sofort.
 
 Kommt innerhalb von `answer_wait_s` (Standard 5 Minuten) keine Antwort, ist *Abwesend* aus oder der Broker nicht erreichbar, erscheint der normale Dialog am PC. Auswahlfragen und Plan-Freigaben bleiben am PC. Jede Frage hat eine eigene Zufalls-ID. Gesendet werden Sitzungsname und Werkzeug (z. B. `Bash`). Nur mit `send_details=true` kommen der Befehl bzw. Dateiname dazu, mit Passwörtern, Tokens und Schlüsseln als `•••`, gekürzt auf 150 Zeichen. **Empfehlung**: den MQTT-Benutzer per Mosquitto-ACL auf seine eigenen Topics beschränken (Beispiel im englischen Abschnitt *Answer from the phone*), damit kein anderes Gerät Freigaben senden kann.
 
