@@ -386,8 +386,12 @@ pub fn update_msg(ids: &Ids, latest: Option<&crate::update::Release>, in_progres
 
 /// Home Assistant automation template for this PC (YAML), ready to paste.
 pub fn automation_yaml(ids: &Ids) -> String {
+    automation_yaml_lang(ids, i18n::is_de())
+}
+
+fn automation_yaml_lang(ids: &Ids, de: bool) -> String {
     let ent = format!("event.claude_code_{}_event", ids.node);
-    let (alias, desc, phone_hint) = if i18n::is_de() {
+    let (alias, desc, phone_hint) = if de {
         (
             "Claude Code → Handy",
             "Push, wenn Claude Code fertig ist oder auf Eingabe wartet",
@@ -400,7 +404,7 @@ pub fn automation_yaml(ids: &Ids) -> String {
             "# replace notify.mobile_app_YOUR_PHONE (Developer tools → Actions → \"notify.mobile_app\")",
         )
     };
-    let phone = if i18n::is_de() { "notify.mobile_app_DEIN_HANDY" } else { "notify.mobile_app_YOUR_PHONE" };
+    let phone = if de { "notify.mobile_app_DEIN_HANDY" } else { "notify.mobile_app_YOUR_PHONE" };
     format!(
         "alias: {alias}\n\
          description: {desc}\n\
@@ -424,18 +428,21 @@ pub fn automation_yaml(ids: &Ids) -> String {
 /// Home Assistant automation for answering from the phone: shows each
 /// permission request with buttons and sends the pressed button back.
 pub fn answer_automation_yaml(ids: &Ids) -> String {
-    let de = i18n::is_de();
+    answer_automation_yaml_lang(ids, i18n::is_de())
+}
+
+fn answer_automation_yaml_lang(ids: &Ids, de: bool) -> String {
     let (alias, desc, phone_hint, phone) = if de {
         (
             "Claude Code → Handy (Antworten)",
-            "Claude Code am Handy beantworten: Freigaben, Auswahlfragen, weiter? (Claude Notify MQTT 0.6)",
+            "Claude Code am Handy beantworten – Freigaben, Auswahlfragen, weiter? (Claude Notify MQTT 0.6)",
             "# notify.mobile_app_DEIN_HANDY ersetzen (2×)",
             "notify.mobile_app_DEIN_HANDY",
         )
     } else {
         (
             "Claude Code → phone (answers)",
-            "Answer Claude Code on the phone: permissions, choice questions, continue? (Claude Notify MQTT 0.6)",
+            "Answer Claude Code on the phone – permissions, choice questions, continue? (Claude Notify MQTT 0.6)",
             "# replace notify.mobile_app_YOUR_PHONE (2×)",
             "notify.mobile_app_YOUR_PHONE",
         )
@@ -610,5 +617,27 @@ mod tests {
         let y = automation_yaml(&ids());
         assert!(y.contains("entity_id: event.claude_code_pc_event"));
         assert!(y.contains("{{ trigger.to_state.attributes.title }}"));
+    }
+
+    /// Plain (unquoted) YAML values must not contain ": " or " #" – HA
+    /// refuses the whole automation otherwise (bug in 0.6.0).
+    #[test]
+    fn automation_yaml_plain_values_parse() {
+        for de in [true, false] {
+            for y in [automation_yaml_lang(&ids(), de), answer_automation_yaml_lang(&ids(), de)] {
+                for line in y.lines() {
+                    let body = line.trim_start().trim_start_matches("- ");
+                    if body.starts_with('#') || body.starts_with('{') {
+                        continue;
+                    }
+                    if let Some((_, v)) = body.split_once(": ") {
+                        if v.starts_with('"') || v.starts_with('>') {
+                            continue;
+                        }
+                        assert!(!v.contains(": ") && !v.contains(" #"), "unquoted value: {line}");
+                    }
+                }
+            }
+        }
     }
 }

@@ -200,7 +200,7 @@ While *away* is off, nothing changes: the normal dialog appears at once.
 
 ```yaml
 alias: Claude Code → phone (answers)
-description: Answer Claude Code on the phone: permissions, choice questions, continue? (Claude Notify MQTT 0.6)
+description: Answer Claude Code on the phone – permissions, choice questions, continue? (Claude Notify MQTT 0.6)
 mode: parallel
 triggers:
   - trigger: mqtt
