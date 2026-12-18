@@ -41,6 +41,22 @@ echo '{"session_id":"s1","cwd":"/tmp/my-project","last_assistant_message":"Smoke
 for _ in $(seq 1 50); do grep -q '"text":"Smoke test finished."' "$LOG" && break; sleep 0.2; done
 grep -q 'event .*"project":"my-project".*"text":"Smoke test finished."' "$LOG" || fail "hook-only event"
 
+# 2b) permission hook: no output when not away; when away: request, then away off -> closed, no decision
+PJ='{"session_id":"s2","cwd":"/tmp/my-project","tool_name":"Bash","tool_input":{"command":"ls"}}'
+"$BIN" config set remote_answer=true away=false answer_wait_s=30 > /dev/null
+[ -z "$(echo "$PJ" | "$BIN" hook permission)" ] || fail "permission hook answered while not away"
+"$BIN" config set away=true > /dev/null
+echo "$PJ" | "$BIN" hook permission > "$WORK/perm.txt" &
+PPID2=$!
+for _ in $(seq 1 50); do grep -q '/request .*"kind":"permission"' "$LOG" && break; sleep 0.2; done
+grep -q 'ci_ci/request .*"kind":"permission".*"actions"' "$LOG" || fail "no permission request"
+"$BIN" config set away=false > /dev/null
+wait $PPID2
+[ -s "$WORK/perm.txt" ] && fail "permission hook decided without an answer"
+for _ in $(seq 1 25); do grep -q '/request .*"kind":"closed"' "$LOG" && break; sleep 0.2; done
+grep -q 'ci_ci/request .*"kind":"closed"' "$LOG" || fail "no closed message"
+"$BIN" config set remote_answer=false > /dev/null
+
 # 3) tray program
 if [ "$TRAY" = "tray" ]; then
   "$BIN" > "$WORK/tray.log" 2>&1 &

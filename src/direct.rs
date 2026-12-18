@@ -128,7 +128,7 @@ pub fn run(mut msg: HookMsg) -> Result<String, String> {
             cfg_changed = true;
         }
     }
-    let disc_text: String = mqtt::discovery(&ids, cfg.direct, false).iter().map(|(t, p)| format!("{t}{p}")).collect();
+    let disc_text: String = mqtt::discovery(&ids, cfg.direct, false, cfg.remote_answer).iter().map(|(t, p)| format!("{t}{p}")).collect();
     let disc_hash = hash(&format!("{}{}{}", disc_text, cfg.discovery, ids.discovery_prefix));
     let now = core::now_secs();
     let legacy = !cfg.legacy_cleaned;

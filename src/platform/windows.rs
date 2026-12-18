@@ -190,6 +190,18 @@ pub fn spawn_detached_path(exe: &std::path::Path, args: &[&str]) -> bool {
         .is_ok()
 }
 
+/// Seconds since the last keyboard/mouse input of this user session.
+pub fn idle_secs() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    if unsafe { GetLastInputInfo(&mut li) } == 0 {
+        return None;
+    }
+    let now = unsafe { GetTickCount() };
+    Some(now.wrapping_sub(li.dwTime) as u64 / 1000)
+}
+
 /// For console output of a GUI-subsystem exe (CLI commands).
 /// Only if stdout is not redirected already (redirect wins).
 pub fn attach_console() {

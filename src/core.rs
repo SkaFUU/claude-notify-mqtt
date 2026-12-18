@@ -164,6 +164,9 @@ impl Core {
             out(ids.t(mqtt::SW_DONE), on_off(cfg.notify_done), true),
             out(ids.t(mqtt::NUMBER_KEY), cfg.done_min.to_string(), true),
         ];
+        if cfg.remote_answer {
+            v.push(out(ids.t(mqtt::SW_AWAY), on_off(cfg.away), true));
+        }
         v.extend(self.status_msgs(ids));
         let last = if self.last_msg.is_empty() { i18n::s_none_yet().to_string() } else { self.last_msg.clone() };
         v.push(out(ids.t("last_message"), last, true));
@@ -175,8 +178,11 @@ impl Core {
     pub fn connect_msgs(&self, cfg: &Config, ids: &Ids, legacy: bool, tray: bool) -> Vec<Out> {
         let mut v = vec![out(ids.avail(), "online", true)];
         if cfg.discovery {
-            for (t, p) in mqtt::discovery(ids, cfg.direct, tray) {
+            for (t, p) in mqtt::discovery(ids, cfg.direct, tray, cfg.remote_answer) {
                 v.push(out(t, p, true));
+            }
+            if !cfg.remote_answer {
+                v.push(out(mqtt::config_topic(ids, "switch", mqtt::SW_AWAY), "", true));
             }
         } else {
             for t in mqtt::discovery_removal(ids) {
@@ -198,7 +204,7 @@ impl Core {
         let project = if m.cwd.is_empty() { "?".to_string() } else { text::project_name(&m.cwd) };
         let short_sid: String = sid.chars().take(8).collect();
         let mut v = Vec::new();
-        let real = matches!(m.ev.as_str(), "prompt" | "notification" | "stop");
+        let real = matches!(m.ev.as_str(), "prompt" | "notification" | "stop" | "request" | "answered");
         let title = if real { self.update_title(m) } else { String::new() };
         if real {
             let name = if title.is_empty() { project.clone() } else { title.clone() };
@@ -244,6 +250,17 @@ impl Core {
                 if cfg.enabled && cfg.notify_done && long_enough {
                     v.push(self.event("done", ids));
                 }
+            }
+            // a permission request went to the phone (the request itself is the
+            // push, so no "waiting" event here)
+            "request" => {
+                let txt = text::clean_message(&m.message);
+                let dur = self.starts.get(&sid).map(|s| now_secs().saturating_sub(*s) / 60);
+                self.set_status(&mut v, ids, "waiting", &project, &txt, &short_sid, dur);
+            }
+            // answered from the phone: Claude goes on
+            "answered" => {
+                self.set_status(&mut v, ids, "working", &project, "", &short_sid, None);
             }
             "test-waiting" | "test-done" => {
                 // test message: always sent, ignores the switches
@@ -316,6 +333,7 @@ pub fn apply_command(cfg: &mut Config, ids: &Ids, topic: &str, payload: &str) ->
             mqtt::SW_NOTIFY => cfg.enabled = on,
             mqtt::SW_WAITING => cfg.notify_waiting = on,
             mqtt::SW_DONE => cfg.notify_done = on,
+            mqtt::SW_AWAY if cfg.remote_answer => cfg.away = on,
             _ => return None,
         }
         on_off(on).to_string()
@@ -332,6 +350,7 @@ pub fn switch_msg(cfg: &Config, ids: &Ids, key: &str) -> Out {
     let on = match key {
         mqtt::SW_NOTIFY => cfg.enabled,
         mqtt::SW_WAITING => cfg.notify_waiting,
+        mqtt::SW_AWAY => cfg.away,
         _ => cfg.notify_done,
     };
     out(ids.t(key), on_off(on), true)
@@ -398,6 +417,81 @@ pub fn automation_yaml(ids: &Ids) -> String {
                data:\n        \
                  tag: \"claude-{{{{ trigger.to_state.attributes.project }}}}\"\n"
     )
+}
+
+/// Home Assistant automation for answering from the phone: shows each
+/// permission request with buttons and sends the pressed button back.
+pub fn answer_automation_yaml(ids: &Ids) -> String {
+    let de = i18n::is_de();
+    let (alias, desc, phone_hint, phone) = if de {
+        (
+            "Claude Code → Handy (Antworten)",
+            "Freigaben von Claude Code am Handy erlauben oder ablehnen",
+            "# notify.mobile_app_DEIN_HANDY ersetzen (2×)",
+            "notify.mobile_app_DEIN_HANDY",
+        )
+    } else {
+        (
+            "Claude Code → phone (answers)",
+            "Allow or deny Claude Code permission requests on the phone",
+            "# replace notify.mobile_app_YOUR_PHONE (2×)",
+            "notify.mobile_app_YOUR_PHONE",
+        )
+    };
+    let b = &ids.base;
+    format!(
+        "alias: {alias}\n\
+description: {desc}\n\
+mode: parallel\n\
+triggers:\n\
+\x20 - trigger: mqtt\n\
+\x20   topic: {b}/request\n\
+\x20   id: request\n\
+\x20 - trigger: event\n\
+\x20   event_type: mobile_app_notification_action\n\
+\x20   id: action\n\
+actions:\n\
+\x20 {phone_hint}\n\
+\x20 - choose:\n\
+\x20     - conditions:\n\
+\x20         - condition: trigger\n\
+\x20           id: request\n\
+\x20         - \"{{{{ trigger.payload_json.kind == 'permission' }}}}\"\n\
+\x20       sequence:\n\
+\x20         - action: {phone}\n\
+\x20           data:\n\
+\x20             title: \"{{{{ trigger.payload_json.title }}}}\"\n\
+\x20             message: \"{{{{ trigger.payload_json.message }}}}\"\n\
+\x20             data:\n\
+\x20               tag: \"{{{{ trigger.payload_json.tag }}}}\"\n\
+\x20               actions: \"{{{{ trigger.payload_json.actions }}}}\"\n\
+\x20     - conditions:\n\
+\x20         - condition: trigger\n\
+\x20           id: request\n\
+\x20         - \"{{{{ trigger.payload_json.kind == 'closed' }}}}\"\n\
+\x20       sequence:\n\
+\x20         - action: {phone}\n\
+\x20           data:\n\
+\x20             message: clear_notification\n\
+\x20             data:\n\
+\x20               tag: \"{{{{ trigger.payload_json.tag }}}}\"\n\
+\x20     - conditions:\n\
+\x20         - condition: trigger\n\
+\x20           id: action\n\
+\x20         - \"{{{{ trigger.event.data.action.startswith('{prefix}') }}}}\"\n\
+\x20       sequence:\n\
+\x20         - action: mqtt.publish\n\
+\x20           data:\n\
+\x20             topic: \"{b}/answer/{{{{ trigger.event.data.action.split('|')[2] }}}}\"\n\
+\x20             payload: \"{{{{ trigger.event.data.action.split('|')[3] }}}}\"\n",
+        prefix = action_prefix(ids),
+    )
+}
+
+/// Start of the action ids of the phone buttons of this PC: "CLNM|<node>|".
+/// Full id: "CLNM|<node>|<request id>|allow" (node and id never contain "|").
+pub fn action_prefix(ids: &Ids) -> String {
+    format!("CLNM|{}|", ids.node)
 }
 
 #[cfg(test)]

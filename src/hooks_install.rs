@@ -7,11 +7,17 @@ use serde_json::{json, Map, Value};
 use std::io::Write;
 use std::path::PathBuf;
 
-const EVENTS: [(&str, &str); 3] = [
+const EVENTS: [(&str, &str); 4] = [
     ("UserPromptSubmit", "prompt"),
     ("Notification", "notification"),
     ("Stop", "stop"),
+    // answering from the phone: ends at once unless switched on and away
+    ("PermissionRequest", "permission"),
 ];
+
+fn timeout(arg: &str) -> u32 {
+    if arg == "permission" { crate::config::ANSWER_WAIT_MAX + 60 } else { 5 }
+}
 
 fn default_path() -> PathBuf {
     crate::platform::claude_settings_path()
@@ -51,7 +57,7 @@ pub fn merge(settings: &mut Value, exe: &str, install: bool) -> Result<(), Strin
                     "type": "command",
                     "command": exe,
                     "args": ["hook", arg],
-                    "timeout": 5
+                    "timeout": timeout(arg)
                 }]
             }));
         }
@@ -65,10 +71,30 @@ pub fn merge(settings: &mut Value, exe: &str, install: bool) -> Result<(), Strin
     Ok(())
 }
 
+/// Registers the hooks in the default settings file (tray program, when
+/// answering from the phone is switched on). Ok(true) = file changed.
+pub fn ensure() -> Result<bool, String> {
+    apply(true, &default_path()).map(|r| !r.starts_with("Keine Änderung"))
+}
+
 pub fn run(install: bool, path: Option<&str>) -> i32 {
     let mut out = std::io::stdout();
     let path = path.map(PathBuf::from).unwrap_or_else(default_path);
-    let r = (|| -> Result<String, String> {
+    match apply(install, &path) {
+        Ok(rep) => {
+            let _ = out.write_all(rep.as_bytes());
+            0
+        }
+        Err(e) => {
+            let _ = out.write_all(format!("FEHLER: {e}\n").as_bytes());
+            1
+        }
+    }
+}
+
+fn apply(install: bool, path: &std::path::Path) -> Result<String, String> {
+    let path = path.to_path_buf();
+    (|| -> Result<String, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let exe = exe.to_string_lossy().to_string();
         let before_text = match std::fs::read_to_string(&path) {
@@ -100,17 +126,7 @@ pub fn run(install: bool, path: Option<&str>) -> i32 {
         std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
         report.push_str(&format!("Geändert: {}\n\n--- vorher\n{}\n--- nachher\n{}", path.display(), before_text.trim_end(), text));
         Ok(report)
-    })();
-    match r {
-        Ok(rep) => {
-            let _ = out.write_all(rep.as_bytes());
-            0
-        }
-        Err(e) => {
-            let _ = out.write_all(format!("FEHLER: {e}\n").as_bytes());
-            1
-        }
-    }
+    })()
 }
 
 #[cfg(test)]

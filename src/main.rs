@@ -5,7 +5,7 @@
 //! via MQTT, with optional Home Assistant discovery.
 //!
 //!   claude-notify-mqtt                       tray program
-//!   claude-notify-mqtt hook <prompt|notification|stop>   Claude Code hook (stdin: hook JSON)
+//!   claude-notify-mqtt hook <prompt|notification|stop|permission>   Claude Code hook (stdin: hook JSON)
 //!   claude-notify-mqtt install-hooks|uninstall-hooks [settings.json]
 //!   claude-notify-mqtt test [waiting|done]   send a test notification
 //!   claude-notify-mqtt automation            print the Home Assistant automation template
@@ -23,6 +23,7 @@ mod icons;
 mod ipc;
 mod mqtt;
 mod platform;
+mod remote;
 #[cfg(all(windows, feature = "tray"))]
 mod settings;
 mod text;
@@ -50,21 +51,24 @@ usage:
   claude-notify-mqtt config password          read the MQTT password from stdin
   claude-notify-mqtt test [waiting|done]      send a test notification
   claude-notify-mqtt automation               print a Home Assistant automation template
+  claude-notify-mqtt automation answers       … the one for answering from the phone
   claude-notify-mqtt mute \"<session name>\"     no notifications from this session
   claude-notify-mqtt unmute \"<session name>\"   notifications again (no name = all)
   claude-notify-mqtt update [--check]         install the latest version from GitHub
   claude-notify-mqtt quit                     end a running tray program
-  claude-notify-mqtt hook <prompt|notification|stop>   (used by Claude Code)
+  claude-notify-mqtt hook <prompt|notification|stop|permission>   (used by Claude Code)
 
 keys for config set: host port user password tls topic_base discovery
   discovery_prefix direct notifications notify_waiting notify_done done_min
   muted_sessions (comma separated) update_check auto_update
+  remote_answer away send_details answer_wait_s away_idle_min
 ";
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let a = |i: usize| args.get(i).map(|s| s.as_str());
     match a(1) {
+        Some("hook") if a(2) == Some("permission") => remote::run_permission(),
         Some("hook") => hook::run(a(2).unwrap_or("")),
         Some("direct") => {
             // started detached by the hook (hook-only mode)
@@ -112,7 +116,12 @@ fn cli(cmd: &str, rest: &[String]) -> i32 {
         "test" => test(rest.first().map(|s| s.as_str()).unwrap_or("done")),
         "automation" => {
             let cfg = config::load();
-            print!("{}", core::automation_yaml(&mqtt::Ids::new(&cfg)));
+            let ids = mqtt::Ids::new(&cfg);
+            if rest.first().is_some_and(|s| s == "answers") {
+                print!("{}", core::answer_automation_yaml(&ids));
+            } else {
+                print!("{}", core::automation_yaml(&ids));
+            }
             0
         }
         "config" => config_cmd(rest),

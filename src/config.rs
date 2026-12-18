@@ -47,7 +47,20 @@ pub struct Config {
     pub update_check: bool,
     /// install new versions by itself (tray program, while Claude is not working)
     pub auto_update: bool,
+    /// opt-in: while `away`, permission requests wait for an answer from Home Assistant
+    pub remote_answer: bool,
+    /// away from the PC: permission requests go to the phone (only with `remote_answer`)
+    pub away: bool,
+    /// also send the command / file name of a request (masked, shortened)
+    pub send_details: bool,
+    /// how long a request waits for the phone, then the normal dialog on the PC appears
+    pub answer_wait_s: u32,
+    /// tray program (Windows): away automatically after this many minutes without input (0 = off)
+    pub away_idle_min: u32,
 }
+
+pub const ANSWER_WAIT_MIN: u32 = 30;
+pub const ANSWER_WAIT_MAX: u32 = 1800;
 
 impl Default for Config {
     fn default() -> Self {
@@ -71,6 +84,11 @@ impl Default for Config {
             muted_sessions: Vec::new(),
             update_check: true,
             auto_update: false,
+            remote_answer: false,
+            away: false,
+            send_details: false,
+            answer_wait_s: 300,
+            away_idle_min: 0,
         }
     }
 }
@@ -192,6 +210,19 @@ impl Config {
             }
             "update_check" => self.update_check = b(val)?,
             "auto_update" => self.auto_update = b(val)?,
+            "remote_answer" => self.remote_answer = b(val)?,
+            "away" => self.away = b(val)?,
+            "send_details" => self.send_details = b(val)?,
+            "answer_wait_s" => {
+                self.answer_wait_s = val
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| "answer_wait_s: number expected".to_string())?
+                    .clamp(ANSWER_WAIT_MIN, ANSWER_WAIT_MAX)
+            }
+            "away_idle_min" => {
+                self.away_idle_min = val.trim().parse::<u32>().map_err(|_| "away_idle_min: number expected".to_string())?.min(240)
+            }
             _ => return Err(format!("unknown key: {key}")),
         }
         Ok(())

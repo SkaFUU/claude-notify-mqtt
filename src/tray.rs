@@ -127,6 +127,24 @@ struct Items {
     upd_install: MenuItem,
     upd_auto_check: CheckMenuItem,
     upd_auto: CheckMenuItem,
+    rem_on: CheckMenuItem,
+    rem_away: CheckMenuItem,
+    rem_details: CheckMenuItem,
+    rem_idle: Vec<(u32, CheckMenuItem)>,
+}
+
+/// Choices for "away automatically after" (minutes, 0 = never).
+const IDLE_CHOICES: [u32; 5] = [0, 5, 10, 30, 60];
+
+/// Checks the input idle time every 5 s (automatic "away").
+fn idle_timer(post: Post) {
+    if platform::idle_secs().is_none() {
+        return;
+    }
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(5));
+        post(UiEvent::Menu("tick:idle".into()));
+    });
 }
 
 pub struct App {
@@ -145,6 +163,9 @@ pub struct App {
     updating: bool,
     /// install automatically as soon as Claude is not working
     pending_auto: bool,
+    /// "away" was set by the idle timer (and is cleared again on input)
+    auto_away: bool,
+    last_idle: u64,
 }
 
 impl App {
@@ -182,10 +203,13 @@ impl App {
             latest: None,
             updating: false,
             pending_auto: false,
+            auto_away: false,
+            last_idle: 0,
         };
         app.mqtt.start(&app.cfg, &app.ids);
         app.refresh_ui();
         update::cleanup_old();
+        idle_timer(post.clone());
         update_timer(post);
         app
     }
@@ -262,7 +286,9 @@ impl App {
         let switches_changed = c.enabled != self.cfg.enabled
             || c.notify_waiting != self.cfg.notify_waiting
             || c.notify_done != self.cfg.notify_done
-            || c.done_min != self.cfg.done_min;
+            || c.done_min != self.cfg.done_min
+            || c.away != self.cfg.away;
+        let remote_changed = c.remote_answer != self.cfg.remote_answer;
         if reconnect {
             // leaving the old topics: mark them offline first
             self.mqtt.publish(&self.ids.avail(), "offline", true);
@@ -272,10 +298,56 @@ impl App {
             self.mqtt.start(&self.cfg, &self.ids);
         } else {
             self.cfg = c;
-            if switches_changed {
+            if remote_changed {
+                // away switch appears in / disappears from HA
+                self.send(&self.core.connect_msgs(&self.cfg, &self.ids, false, true));
+            } else if switches_changed {
                 self.send(&self.core.state_msgs(&self.cfg, &self.ids));
             }
         }
+    }
+
+    fn set_away(&mut self, on: bool) {
+        self.cfg.away = on && self.cfg.remote_answer;
+        config::save(&self.cfg);
+        self.send(&[core::switch_msg(&self.cfg, &self.ids, mqtt::SW_AWAY)]);
+    }
+
+    /// Automatic "away": on after N minutes without input, off again at the
+    /// next input (only if it was switched on automatically).
+    fn idle_tick(&mut self) {
+        if !self.cfg.remote_answer || self.cfg.away_idle_min == 0 {
+            self.auto_away = false;
+            return;
+        }
+        let Some(idle) = platform::idle_secs() else { return };
+        let thr = self.cfg.away_idle_min as u64 * 60;
+        if !self.cfg.away && idle >= thr && self.last_idle < thr {
+            self.auto_away = true;
+            self.set_away(true);
+        } else if self.cfg.away && self.auto_away && idle < 10 {
+            self.auto_away = false;
+            self.set_away(false);
+        }
+        self.last_idle = idle;
+    }
+
+    fn set_remote(&mut self, on: bool) {
+        if on {
+            if let Err(e) = crate::hooks_install::ensure() {
+                show_box(format!("Claude settings.json: {e}"));
+                return;
+            }
+            show_box(i18n::m_remote_info().into());
+        }
+        let mut c = self.cfg.clone();
+        c.remote_answer = on;
+        if !on {
+            c.away = false;
+            self.auto_away = false;
+        }
+        config::save(&c);
+        self.apply_config(c);
     }
 
     fn on_menu(&mut self, id: &str) -> Action {
@@ -302,6 +374,25 @@ impl App {
                 });
             }
             "upd:install" => self.start_install(),
+            "tick:idle" => {
+                let before = self.cfg.away;
+                self.idle_tick();
+                if before == self.cfg.away {
+                    return Action::None; // nothing changed: no menu refresh every 5 s
+                }
+            }
+            "rem:on" => self.set_remote(self.items.rem_on.is_checked()),
+            "rem:away" => {
+                self.auto_away = false;
+                self.set_away(self.items.rem_away.is_checked());
+            }
+            "rem:details" => {
+                self.cfg.send_details = self.items.rem_details.is_checked();
+                config::save(&self.cfg);
+            }
+            "rem:automation" => {
+                platform::set_clipboard(&core::answer_automation_yaml(&self.ids));
+            }
             "upd:notes" => {
                 let url = match &self.latest {
                     Some(r) if !r.url.is_empty() => r.url.clone(),
@@ -335,7 +426,10 @@ impl App {
             "readme" => platform::open_url(REPO_URL),
             "quit" => return Action::Quit,
             _ => {
-                if let Some(m) = id.strip_prefix("min:").and_then(|v| v.parse::<u32>().ok()) {
+                if let Some(m) = id.strip_prefix("idle:").and_then(|v| v.parse::<u32>().ok()) {
+                    self.cfg.away_idle_min = m;
+                    config::save(&self.cfg);
+                } else if let Some(m) = id.strip_prefix("min:").and_then(|v| v.parse::<u32>().ok()) {
                     self.cfg.done_min = m.min(240);
                     config::save(&self.cfg);
                     self.send(&[core::number_msg(&self.cfg, &self.ids)]);
@@ -463,6 +557,9 @@ impl App {
                     return;
                 }
                 if let Some(outs) = core::apply_command(&mut self.cfg, &self.ids, &topic, &payload) {
+                    if topic == self.ids.t(&format!("{}/set", mqtt::SW_AWAY)) {
+                        self.auto_away = false; // set by hand in HA
+                    }
                     config::save(&self.cfg);
                     self.send(&outs);
                 }
@@ -547,7 +644,18 @@ impl App {
         }
         self.items.upd_auto_check.set_checked(self.cfg.update_check);
         self.items.upd_auto.set_checked(self.cfg.auto_update);
+        let r = self.cfg.remote_answer;
+        self.items.rem_on.set_checked(r);
+        self.items.rem_away.set_checked(self.cfg.away);
+        self.items.rem_away.set_enabled(r);
+        self.items.rem_details.set_checked(self.cfg.send_details);
+        self.items.rem_details.set_enabled(r);
+        for (m, it) in &self.items.rem_idle {
+            it.set_checked(*m == self.cfg.away_idle_min);
+            it.set_enabled(r);
+        }
         let notif = if self.cfg.enabled { i18n::s_notif_on() } else { i18n::s_notif_off() };
+        let notif = if r && self.cfg.away { format!("{notif}, {}", i18n::m_remote_away()) } else { notif.to_string() };
         let tip = format!("{} – {notif}\n{conn}\n{st}", crate::APP_NAME);
         let _ = self.tray.set_tooltip(Some(text::shorten(&tip, 120)));
         #[cfg(windows)]
@@ -649,6 +757,29 @@ fn build_menu(cfg: &Config) -> (Menu, Items) {
         &upd_auto_check,
         &upd_auto,
     ]);
+    let rem_sub = Submenu::new(i18n::m_remote(), true);
+    let rem_on = CheckMenuItem::with_id("rem:on", i18n::m_remote_on(), true, cfg.remote_answer, None);
+    let rem_away = CheckMenuItem::with_id("rem:away", i18n::m_remote_away(), cfg.remote_answer, cfg.away, None);
+    let rem_details =
+        CheckMenuItem::with_id("rem:details", i18n::m_remote_details(), cfg.remote_answer, cfg.send_details, None);
+    let _ = rem_sub.append_items(&[&rem_on, &rem_away, &rem_details]);
+    let mut rem_idle = Vec::new();
+    if platform::idle_secs().is_some() {
+        let _ = rem_sub.append_items(&[
+            &PredefinedMenuItem::separator(),
+            &MenuItem::with_id("rem:idle_hdr", i18n::m_remote_idle_hdr(), false, None),
+        ]);
+        for m in IDLE_CHOICES {
+            let label = if m == 0 { i18n::m_remote_idle_off().to_string() } else { format!("{m} min") };
+            let it = CheckMenuItem::with_id(format!("idle:{m}"), label, cfg.remote_answer, cfg.away_idle_min == m, None);
+            let _ = rem_sub.append(&it);
+            rem_idle.push((m, it));
+        }
+    }
+    let _ = rem_sub.append_items(&[
+        &PredefinedMenuItem::separator(),
+        &MenuItem::with_id("rem:automation", i18n::m_remote_automation(), true, None),
+    ]);
     let settings_label = if cfg!(windows) { i18n::m_settings() } else { i18n::m_edit_config() };
     let settings = MenuItem::with_id("settings", settings_label, true, None);
     let autostart_label = if cfg!(windows) { i18n::m_autostart_win() } else { i18n::m_autostart_unix() };
@@ -673,6 +804,7 @@ fn build_menu(cfg: &Config) -> (Menu, Items) {
         &ev_sub,
         &min_sub,
         &sess_sub,
+        &rem_sub,
         &test_sub,
         &PredefinedMenuItem::separator(),
         &settings,
@@ -701,6 +833,10 @@ fn build_menu(cfg: &Config) -> (Menu, Items) {
         upd_install,
         upd_auto_check,
         upd_auto,
+        rem_on,
+        rem_away,
+        rem_details,
+        rem_idle,
     };
     (menu, items)
 }

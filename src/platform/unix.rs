@@ -186,3 +186,8 @@ pub fn spawn_detached_path(exe: &Path, args: &[&str]) -> bool {
 }
 
 pub fn attach_console() {}
+
+/// Input idle time: not available here (automatic "away" is Windows only).
+pub fn idle_secs() -> Option<u64> {
+    None
+}

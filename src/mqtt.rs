@@ -73,9 +73,12 @@ pub const SW_NOTIFY: &str = "notifications";
 pub const SW_WAITING: &str = "notify_waiting";
 pub const SW_DONE: &str = "notify_done";
 pub const NUMBER_KEY: &str = "done_after_min";
+/// away switch (only with remote answers switched on)
+pub const SW_AWAY: &str = "away";
 
 /// (component, object id) of all entities.
-const OBJECTS: [(&str, &str); 8] = [
+const OBJECTS: [(&str, &str); 9] = [
+    ("switch", SW_AWAY),
     ("sensor", "status"),
     ("sensor", "last_message"),
     ("event", "event"),
@@ -89,7 +92,7 @@ const OBJECTS: [(&str, &str); 8] = [
 /// Update entity (only published by the tray program, which can install).
 pub const UPDATE_KEY: &str = "update";
 
-fn config_topic(ids: &Ids, comp: &str, obj: &str) -> String {
+pub fn config_topic(ids: &Ids, comp: &str, obj: &str) -> String {
     format!("{}/{comp}/claude_notify_mqtt_{}/{obj}/config", ids.discovery_prefix, ids.node)
 }
 
@@ -118,7 +121,8 @@ pub fn legacy_topics(ids: &Ids) -> Vec<String> {
 /// `direct`: hook-only mode – commands are sent retained and switches are
 /// optimistic, because no program listens permanently.
 /// `tray`: also the update entity (the hook-only mode leaves it untouched).
-pub fn discovery(ids: &Ids, direct: bool, tray: bool) -> Vec<(String, String)> {
+/// `remote`: also the away switch (answers from the phone switched on).
+pub fn discovery(ids: &Ids, direct: bool, tray: bool, remote: bool) -> Vec<(String, String)> {
     let uid = format!("claude_notify_mqtt_{}", ids.node);
     let dev_slug = format!("claude_code_{}", ids.node);
     let device = json!({
@@ -178,26 +182,34 @@ pub fn discovery(ids: &Ids, direct: bool, tray: bool) -> Vec<(String, String)> {
             "icon": "mdi:bell-ring-outline",
         }),
     );
-    for (key, name) in [
+    let mut switches = vec![
         (SW_NOTIFY, i18n::e_sw_notify()),
         (SW_WAITING, i18n::e_sw_waiting()),
         (SW_DONE, i18n::e_sw_done()),
-    ] {
-        add(
-            "switch",
-            key,
-            name,
-            json!({
-                "state_topic": ids.t(key),
-                "command_topic": ids.t(&format!("{key}/set")),
-                "payload_on": "ON", "payload_off": "OFF",
-                "state_on": "ON", "state_off": "OFF",
-                "entity_category": "config",
-                "icon": if key == SW_NOTIFY { "mdi:bell" } else { "mdi:bell-cog-outline" },
-                "retain": direct,
-                "optimistic": direct,
-            }),
-        );
+    ];
+    if remote {
+        switches.push((SW_AWAY, i18n::e_sw_away()));
+    }
+    for (key, name) in switches {
+        let icon = match key {
+            SW_NOTIFY => "mdi:bell",
+            SW_AWAY => "mdi:cellphone-message",
+            _ => "mdi:bell-cog-outline",
+        };
+        let mut extra = json!({
+            "state_topic": ids.t(key),
+            "command_topic": ids.t(&format!("{key}/set")),
+            "payload_on": "ON", "payload_off": "OFF",
+            "state_on": "ON", "state_off": "OFF",
+            "icon": icon,
+            "retain": direct,
+            "optimistic": direct,
+        });
+        // the away switch is an everyday control, the others are settings
+        if key != SW_AWAY {
+            extra["entity_category"] = json!("config");
+        }
+        add("switch", key, name, extra);
     }
     add(
         "number",

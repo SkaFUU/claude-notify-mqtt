@@ -30,6 +30,7 @@ In **hook-only** mode each event opens a short MQTT session in the background (�
 - **Ready-made automation**: the tray menu copies a Home Assistant automation for this PC (*Info / topics → Copy HA automation*). The command `claude-notify-mqtt automation` prints it.
 - **Choose sessions**: the *Sessions* menu lists the sessions of the last 14 days. Untick one and it sends nothing more (no status, no event), e.g. only *AgrarOpen Planning* buzzes your phone. Command line: `claude-notify-mqtt mute "<name>"` / `unmute`.
 - **Updates in the app**: the tray program checks GitHub for a new release (at start and every 6 hours). *Updates → Install* downloads it, checks the SHA-256 sum and restarts with the new version. Optional: install automatically (never while Claude is working). Home Assistant shows an **update entity** and can install from there. Command line: `claude-notify-mqtt update`.
+- **Answer from the phone** (opt-in, new in 0.5.0): while you are *away*, permission questions go to your phone with **Allow / Deny** buttons. See [below](#answer-from-the-phone-opt-in).
 - **Test notification** from the menu or with `claude-notify-mqtt test`.
 - **Privacy**: only the project name (git repo or folder name), the session name if you renamed the session, and the first sentence of Claude's last answer are sent. Markdown and code are stripped, paths are cut down to file names, and the text is limited to 120 characters. Prompts, file contents and full paths are never sent. The update check only asks the GitHub API for the latest release; switch it off with `update_check=false`.
 - **Password storage**: on Windows it is encrypted with DPAPI. On macOS/Linux the settings file is readable only by you (mode 0600).
@@ -76,7 +77,7 @@ On macOS the downloaded file may be blocked by Gatekeeper. Allow it once with `x
 
 ### About the hooks
 
-`install-hooks` adds `UserPromptSubmit`, `Notification` and `Stop` hooks to `~/.claude/settings.json`:
+`install-hooks` adds `UserPromptSubmit`, `Notification`, `Stop` and `PermissionRequest` hooks to `~/.claude/settings.json`:
 - It makes a backup first.
 - It keeps your other settings and hooks.
 - It prints the file before and after.
@@ -96,6 +97,10 @@ The hooks use the exec form (path of the program + `args`), so no shell is invol
 | `notifications`, `notify_waiting`, `notify_done`, `done_min` | `true`, `true`, `true`, `2` | the switches (also in menu and HA) |
 | `muted_sessions` | empty | session names that send nothing (`config set muted_sessions="A,B"`, or the *Sessions* menu) |
 | `update_check`, `auto_update` | `true`, `false` | look for new releases / install them automatically (tray program) |
+| `remote_answer`, `away` | `false`, `false` | answer permission questions from the phone / you are away right now |
+| `send_details` | `false` | include the command or file name in the question (secrets masked) |
+| `answer_wait_s` | `300` | how long to wait for the phone (30–1800 s), then the normal dialog |
+| `away_idle_min` | `0` | away automatically after X minutes without input (Windows tray, 0 = off) |
 
 Ways to change them:
 - **Windows**: the settings window.
@@ -121,6 +126,7 @@ You need the **Mosquitto broker** add-on and the **MQTT** integration. Create a 
 | `switch.claude_code_<pc>_notifications` | master on/off |
 | `switch.claude_code_<pc>_notify_waiting` / `_notify_done` | which events are reported |
 | `number.claude_code_<pc>_done_after_min` | minimum working minutes before `done` (0–240) |
+| `switch.claude_code_<pc>_away` | away: permission questions go to the phone (only with `remote_answer`) |
 | `update.claude_code_<pc>_update` | installed / latest version, *Install* button (tray program only) |
 
 The **event** fires only when all three hold:
@@ -164,6 +170,45 @@ actions:
 
 `tag` makes a newer notification of the same project replace the older one.
 
+### Answer from the phone (opt-in)
+
+When you are away from the PC, Claude can ask for permissions on your phone. The question shows **Allow** and **Deny** buttons.
+
+1. Tray menu **Answer from the phone → Switch on**, or `claude-notify-mqtt config set remote_answer=true`. This also registers the `PermissionRequest` hook (start new Claude Code sessions afterwards).
+2. Menu **Answer from the phone → Copy HA automation for answers**, or `claude-notify-mqtt automation answers`. Paste it in Home Assistant as a new automation and replace `notify.mobile_app_YOUR_PHONE` (2×).
+3. When you leave, switch on **Away**: in the menu, with `switch.claude_code_<pc>_away` in Home Assistant (e.g. by an automation when you leave home), or automatically after X minutes without input (*Away automatically after*, Windows).
+
+How it works:
+- Only while *away* does the hook wait for the phone. Otherwise it returns at once and the normal dialog appears.
+- No answer within `answer_wait_s` (default 5 minutes), *away* switched off, or broker unreachable: the normal dialog appears on the PC. The notification on the phone is removed.
+- Deny tells Claude it was denied on the phone; Claude continues without that step.
+- Questions with choices (`AskUserQuestion`) and plan approval are not sent; they stay on the PC.
+- Every question has its own random ID (128 bit). Only an answer to that ID counts, and only once.
+
+What is sent: the session name, the tool name (e.g. `Bash`) and, only with `send_details=true`, a short detail: the command for Bash/PowerShell, the file name for file tools, the host for web fetches. Passwords, tokens, keys and auth headers are replaced by `•••`, URLs are cut to the host, paths to the file name, everything to 150 characters.
+
+**Recommended: restrict the MQTT user.** Anyone who may publish to `claude_notify_mqtt/<pc>/answer/…` can answer questions. In the Mosquitto add-on, give the Claude user only its own topics. Add-on options: `customize: {active: true, folder: mosquitto}`, then create `/share/mosquitto/acl.conf`:
+
+```
+acl_file /share/mosquitto/accesscontrollist
+```
+
+and `/share/mosquitto/accesscontrollist`. Replace `claude` with your MQTT user and `mypc` with the node name from *Info / topics* (one line pair per PC):
+
+```
+user homeassistant
+topic readwrite #
+
+user addons
+topic readwrite #
+
+user claude
+topic readwrite claude_notify_mqtt/mypc/#
+topic readwrite homeassistant/+/claude_notify_mqtt_mypc/#
+```
+
+**Careful**: with an ACL file, every MQTT user without lines in it loses access. Add your other devices (Shelly, Zigbee2MQTT …) too. Restart the add-on and check that everything in Home Assistant still updates.
+
 ## MQTT topics
 
 ![Info menu](docs/info-en.png)
@@ -180,6 +225,9 @@ actions:
 | `<base>/<switch or done_after_min>/set` | commands (`ON`/`OFF`, number). Retained commands are applied once and then cleared. | – |
 | `<base>/update` | JSON: `installed_version`, `latest_version`, `release_url`, `release_summary`, `in_progress` (tray program) | yes |
 | `<base>/update/set` | `install` installs the latest release | – |
+| `<base>/away` | `ON` / `OFF` (only with `remote_answer`) | yes |
+| `<base>/request` | JSON `kind: permission` (`id`, `name`, `project`, `tool`, `detail`, `title`, `message`, `tag`, `expires`, `actions`) or `kind: closed` (`id`, `tag`) | no |
+| `<base>/answer/<id>` | `allow` / `deny` (from Home Assistant) | no |
 
 In hook-only mode Home Assistant sends the commands retained and shows the switches optimistically. The commands are applied on the next event.
 
@@ -194,11 +242,12 @@ claude-notify-mqtt config set key=value …   change settings
 claude-notify-mqtt config password          read the MQTT password from stdin
 claude-notify-mqtt test [waiting|done]      send a test notification (ignores the switches)
 claude-notify-mqtt automation               print the Home Assistant automation template
+claude-notify-mqtt automation answers       print the automation for answering from the phone
 claude-notify-mqtt mute "<session name>"    no notifications from this session
 claude-notify-mqtt unmute ["<session name>"]  notifications again (no name = all)
 claude-notify-mqtt update [--check]         install the latest release from GitHub (restarts the tray program)
 claude-notify-mqtt quit                     end a running tray program cleanly
-claude-notify-mqtt hook <prompt|notification|stop>   used by Claude Code (hook JSON on stdin)
+claude-notify-mqtt hook <prompt|notification|stop|permission>   used by Claude Code (hook JSON on stdin)
 ```
 
 On Windows the exe has no console of its own. In PowerShell, use `Start-Process … -Wait -NoNewWindow -RedirectStandardOutput <file>` as in the install step, or run it from `cmd`.
@@ -263,6 +312,13 @@ Titel und Text kommen schon fertig auf Deutsch, z. B. „✅ mein-projekt: ferti
 **Sessions auswählen**: Das Menü *Sessions* zeigt die Sitzungen der letzten 14 Tage. Ohne Haken sendet eine Sitzung nichts mehr, z. B. meldet nur „AgrarOpen Planung“ aufs Handy. Per Befehl: `claude-notify-mqtt mute "<Name>"` / `unmute`.
 
 **Updates**: Das Taskleisten-Programm schaut beim Start und alle 6 Stunden auf GitHub nach einer neuen Version. *Updates → Installieren* lädt sie, prüft die SHA-256-Summe und startet die neue Version. Optional automatisch (nie während Claude arbeitet). In Home Assistant erscheint eine Update-Entität, über die man ebenfalls installieren kann. Per Befehl: `claude-notify-mqtt update`.
+
+**Vom Handy antworten** (optional, ab 0.5.0): Bist du *abwesend*, kommen Freigabe-Fragen mit den Knöpfen **Erlauben / Ablehnen** aufs Handy.
+1. Im Menü *Vom Handy antworten → Einschalten* wählen. Das trägt auch den `PermissionRequest`-Hook ein; danach neue Claude-Sitzungen starten.
+2. *HA-Automatisierung für Antworten kopieren* (oder `claude-notify-mqtt automation answers`), in Home Assistant einfügen und `notify.mobile_app_DEIN_HANDY` ersetzen (2×).
+3. *Abwesend* einschalten: im Menü, über `switch.claude_code_<pc>_away` in Home Assistant (z. B. per Automatisierung beim Verlassen des Hauses) oder automatisch nach X Minuten ohne Eingabe (Windows).
+
+Kommt innerhalb von `answer_wait_s` (Standard 5 Minuten) keine Antwort, ist *Abwesend* aus oder der Broker nicht erreichbar, erscheint der normale Dialog am PC. Auswahlfragen und Plan-Freigaben bleiben am PC. Jede Frage hat eine eigene Zufalls-ID. Gesendet werden Sitzungsname und Werkzeug (z. B. `Bash`). Nur mit `send_details=true` kommen der Befehl bzw. Dateiname dazu, mit Passwörtern, Tokens und Schlüsseln als `•••`, gekürzt auf 150 Zeichen. **Empfehlung**: den MQTT-Benutzer per Mosquitto-ACL auf seine eigenen Topics beschränken (Beispiel im englischen Abschnitt *Answer from the phone*), damit kein anderes Gerät Freigaben senden kann.
 
 **Testen**: im Menü *Testmeldung senden* wählen oder `claude-notify-mqtt test` ausführen.
 

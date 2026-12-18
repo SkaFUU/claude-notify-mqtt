@@ -142,6 +142,11 @@ fn scrub_token(w: &str) -> String {
     format!("{lead}{core}{trail}")
 }
 
+/// One word with a path reduced to its file name (and a URL to "(Link)").
+pub fn scrub_path(w: &str) -> String {
+    scrub_token(w)
+}
+
 fn looks_like_path(s: &str) -> bool {
     if s.contains('\\') {
         return true;
