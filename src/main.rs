@@ -5,7 +5,7 @@
 //! via MQTT, with optional Home Assistant discovery.
 //!
 //!   claude-notify-mqtt                       tray program
-//!   claude-notify-mqtt hook <prompt|notification|stop|permission>   Claude Code hook (stdin: hook JSON)
+//!   claude-notify-mqtt hook <prompt|notification|stop|permission|question|continue>   Claude Code hook (stdin: hook JSON)
 //!   claude-notify-mqtt install-hooks|uninstall-hooks [settings.json]
 //!   claude-notify-mqtt test [waiting|done]   send a test notification
 //!   claude-notify-mqtt automation            print the Home Assistant automation template
@@ -56,7 +56,7 @@ usage:
   claude-notify-mqtt unmute \"<session name>\"   notifications again (no name = all)
   claude-notify-mqtt update [--check]         install the latest version from GitHub
   claude-notify-mqtt quit                     end a running tray program
-  claude-notify-mqtt hook <prompt|notification|stop|permission>   (used by Claude Code)
+  claude-notify-mqtt hook <prompt|notification|stop|permission|question|continue>   (used by Claude Code)
 
 keys for config set: host port user password tls topic_base discovery
   discovery_prefix direct notifications notify_waiting notify_done done_min
@@ -69,6 +69,8 @@ fn main() {
     let a = |i: usize| args.get(i).map(|s| s.as_str());
     match a(1) {
         Some("hook") if a(2) == Some("permission") => remote::run_permission(),
+        Some("hook") if a(2) == Some("question") => remote::run_question(),
+        Some("hook") if a(2) == Some("continue") => remote::run_continue(),
         Some("hook") => hook::run(a(2).unwrap_or("")),
         Some("direct") => {
             // started detached by the hook (hook-only mode)

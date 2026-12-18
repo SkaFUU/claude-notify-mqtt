@@ -209,6 +209,10 @@ impl App {
         app.mqtt.start(&app.cfg, &app.ids);
         app.refresh_ui();
         update::cleanup_old();
+        // after an update: register hooks added by the new version
+        if app.cfg.remote_answer {
+            let _ = crate::hooks_install::ensure();
+        }
         idle_timer(post.clone());
         update_timer(post);
         app

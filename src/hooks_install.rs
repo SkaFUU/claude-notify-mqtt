@@ -1,5 +1,5 @@
 //! `claude-notify-mqtt.exe install-hooks [settings.json]` / `uninstall-hooks`
-//! Merges the three hooks into Claude Code's user settings. Makes a backup
+//! Merges our hooks into Claude Code's user settings. Makes a backup
 //! first, keeps all other entries, replaces only earlier entries of this tool (also its old name claude-melder).
 //! Writes a report to stdout.
 
@@ -7,16 +7,19 @@ use serde_json::{json, Map, Value};
 use std::io::Write;
 use std::path::PathBuf;
 
-const EVENTS: [(&str, &str); 4] = [
-    ("UserPromptSubmit", "prompt"),
-    ("Notification", "notification"),
-    ("Stop", "stop"),
-    // answering from the phone: ends at once unless switched on and away
-    ("PermissionRequest", "permission"),
+/// (event, hook argument, matcher)
+const EVENTS: [(&str, &str, Option<&str>); 6] = [
+    ("UserPromptSubmit", "prompt", None),
+    ("Notification", "notification", None),
+    ("Stop", "stop", None),
+    // answering from the phone: these end at once unless switched on and away
+    ("PermissionRequest", "permission", None),
+    ("PreToolUse", "question", Some("AskUserQuestion")),
+    ("Stop", "continue", None),
 ];
 
 fn timeout(arg: &str) -> u32 {
-    if arg == "permission" { crate::config::ANSWER_WAIT_MAX + 60 } else { 5 }
+    if matches!(arg, "permission" | "question" | "continue") { crate::config::ANSWER_WAIT_MAX + 60 } else { 5 }
 }
 
 fn default_path() -> PathBuf {
@@ -47,21 +50,33 @@ pub fn merge(settings: &mut Value, exe: &str, install: bool) -> Result<(), Strin
     let root = settings.as_object_mut().ok_or("settings.json ist kein JSON-Objekt")?;
     let hooks = root.entry("hooks").or_insert_with(|| Value::Object(Map::new()));
     let hooks = hooks.as_object_mut().ok_or("\"hooks\" ist kein Objekt")?;
-    for (event, arg) in EVENTS {
-        let groups = hooks.entry(event).or_insert_with(|| Value::Array(vec![]));
-        let groups = groups.as_array_mut().ok_or(format!("hooks.{event} ist keine Liste"))?;
-        strip_ours(groups);
-        if install {
-            groups.push(json!({
+    // first remove all our entries (an event may hold several), then add
+    for (event, _, _) in EVENTS {
+        if let Some(g) = hooks.get_mut(event) {
+            let groups = g.as_array_mut().ok_or(format!("hooks.{event} ist keine Liste"))?;
+            strip_ours(groups);
+        }
+    }
+    if install {
+        for (event, arg, matcher) in EVENTS {
+            let groups = hooks.entry(event).or_insert_with(|| Value::Array(vec![]));
+            let groups = groups.as_array_mut().ok_or(format!("hooks.{event} ist keine Liste"))?;
+            let mut g = json!({
                 "hooks": [{
                     "type": "command",
                     "command": exe,
                     "args": ["hook", arg],
                     "timeout": timeout(arg)
                 }]
-            }));
+            });
+            if let Some(m) = matcher {
+                g["matcher"] = json!(m);
+            }
+            groups.push(g);
         }
-        if groups.is_empty() {
+    }
+    for (event, _, _) in EVENTS {
+        if hooks.get(event).and_then(|g| g.as_array()).is_some_and(|a| a.is_empty()) {
             hooks.remove(event);
         }
     }
@@ -147,12 +162,15 @@ mod tests {
         merge(&mut s, r"C:\p\claude-melder.exe", true).unwrap();
         assert_eq!(s, once);
         assert_eq!(s["model"], "opus");
-        assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 3);
         assert_eq!(s["hooks"]["Stop"][0]["hooks"][0]["command"], "other.exe");
         assert_eq!(s["hooks"]["Stop"][1]["hooks"][0]["args"][1], "stop");
-        assert!(s["hooks"]["PreToolUse"].is_array());
+        assert_eq!(s["hooks"]["Stop"][2]["hooks"][0]["args"][1], "continue");
+        assert_eq!(s["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
+        assert_eq!(s["hooks"]["PreToolUse"][1]["matcher"], "AskUserQuestion");
         merge(&mut s, r"C:\p\claude-melder.exe", false).unwrap();
         assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 1);
+        assert_eq!(s["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
         assert!(s["hooks"].get("Notification").is_none());
     }
 }

@@ -52,6 +52,66 @@ pub fn first_sentence(text: &str) -> String {
     shorten(&cut_sentence(&line), MAX_TEXT)
 }
 
+/// Several cleaned lines of an answer (no code blocks, tables, html), up to
+/// `max` chars, lines joined with "\n".
+pub fn excerpt(text: &str, max: usize) -> String {
+    let mut lines = Vec::new();
+    let mut len = 0;
+    for c in prose_lines(text) {
+        len += c.chars().count() + 1;
+        lines.push(c);
+        if len > max {
+            break;
+        }
+    }
+    shorten(&lines.join("\n"), max)
+}
+
+/// Like `excerpt`, but keeps the end of the text (where Claude usually asks
+/// how to go on). Cut lines are marked with "…".
+pub fn excerpt_tail(text: &str, max: usize) -> String {
+    let all = prose_lines(text);
+    let mut lines = Vec::new();
+    let mut len = 0;
+    for c in all.iter().rev() {
+        let n = c.chars().count() + 1;
+        if len + n > max {
+            if lines.is_empty() {
+                return shorten(c, max);
+            }
+            break;
+        }
+        len += n;
+        lines.push(c.clone());
+    }
+    let cut = lines.len() < all.len();
+    lines.reverse();
+    let body = lines.join("\n");
+    if cut { format!("…\n{body}") } else { body }
+}
+
+/// Readable lines: no code blocks, tables, rules or html; markdown cleaned.
+fn prose_lines(text: &str) -> Vec<String> {
+    let mut in_fence = false;
+    let mut lines = Vec::new();
+    for raw in text.lines() {
+        let t = raw.trim();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || t.is_empty() || t.starts_with('|') || t.chars().all(|c| "-*_=".contains(c)) || t.starts_with('<') {
+            continue;
+        }
+        let c = clean_line(t);
+        if !c.chars().any(|ch| ch.is_alphanumeric()) {
+            continue;
+        }
+        lines.push(c);
+    }
+    lines
+}
+
 /// Plain one-line text (e.g. a notification message), cleaned the same way.
 pub fn clean_message(text: &str) -> String {
     let joined: Vec<String> = text
@@ -297,6 +357,14 @@ pub fn last_assistant_text(path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn excerpt_keeps_end() {
+        let t = "Zeile eins ist lang genug.\n\n```\ngeheim\n```\n| a | b |\nZeile zwei.\nSoll ich weitermachen?";
+        assert_eq!(excerpt_tail(t, 400), "Zeile eins ist lang genug.\nZeile zwei.\nSoll ich weitermachen?");
+        assert_eq!(excerpt_tail(t, 40), "…\nZeile zwei.\nSoll ich weitermachen?");
+        assert!(!excerpt(t, 400).contains("geheim"));
+    }
 
     #[test]
     fn sentence_basic() {

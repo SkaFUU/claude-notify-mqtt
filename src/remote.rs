@@ -1,11 +1,15 @@
 //! Answering from the phone (opt-in, `remote_answer` + `away`).
 //!
-//! `claude-notify-mqtt hook permission` is Claude Code's PermissionRequest hook.
-//! Not away (the normal case): it ends at once without output, Claude shows
-//! its dialog as usual. Away: it publishes the request to `<base>/request`,
-//! waits for `allow`/`deny` on `<base>/answer/<id>` (random one-time id) and
-//! returns the decision to Claude. No answer in time, away switched off or
-//! no broker: no output, the normal dialog on the PC appears.
+//! Three Claude Code hooks, all ending at once without output unless switched
+//! on and away (the normal case: Claude shows its dialog as usual):
+//! - `hook permission` (PermissionRequest): Allow / Deny.
+//! - `hook question` (PreToolUse on AskUserQuestion): the options as buttons,
+//!   or a text reply (number(s) or an own answer).
+//! - `hook continue` (Stop): "done – continue?" with Continue / instruction / Done.
+//!
+//! Away: the request goes to `<base>/request`, the answer comes on
+//! `<base>/answer/<id>` (random one-time id). No answer in time, away switched
+//! off or no broker: no output, the normal behaviour on the PC.
 
 use crate::config::{self, Config};
 use crate::core;
@@ -20,17 +24,43 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Tools whose permission needs more than allow/deny (answers, plans): left to the PC.
+/// Tools whose permission needs more than allow/deny: AskUserQuestion has its
+/// own hook (`question`), plan approval stays on the PC.
 const SKIP_TOOLS: [&str; 2] = ["AskUserQuestion", "ExitPlanMode"];
 
 fn ms_since(t: Instant) -> u64 {
     t.elapsed().as_millis() as u64
 }
 
-pub fn run_permission() -> ! {
+/// Everything a remote hook needs once it is clear that it has to ask.
+struct Ctx {
+    cfg: Config,
+    ids: Ids,
+    v: Value,
+    name: String,
+    project: String,
+    wait: u64,
+    base_msg: HookMsg,
+    start: Instant,
+    limit: Arc<AtomicU64>,
+}
+
+impl Ctx {
+    fn s(&self, k: &str) -> String {
+        self.v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string()
+    }
+    /// Moves the watchdog out to `secs` (+5 s) from now.
+    fn allow_secs(&self, secs: u64) {
+        self.limit.store(ms_since(self.start) + secs * 1000 + 5000, Ordering::SeqCst);
+    }
+}
+
+/// Watchdog, stdin, config. Exits (no output) unless remote answering is on
+/// and the user is away, or the session is muted.
+fn prepare() -> Ctx {
     let start = Instant::now();
     // Watchdog: normally ends after ~0.9 s; while waiting for the phone the
-    // limit is moved out. Exit without output = normal dialog on the PC.
+    // limit is moved out. Exit without output = normal behaviour on the PC.
     let limit = Arc::new(AtomicU64::new(900));
     {
         let limit = limit.clone();
@@ -60,10 +90,6 @@ pub fn run_permission() -> ! {
     let body = raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&raw);
     let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
-    let tool = s("tool_name");
-    if tool.is_empty() || SKIP_TOOLS.contains(&tool.as_str()) {
-        std::process::exit(0);
-    }
     let cwd = s("cwd");
     let transcript = s("transcript_path");
     let project = if cwd.is_empty() { "?".to_string() } else { text::project_name(&cwd) };
@@ -72,27 +98,41 @@ pub fn run_permission() -> ! {
     } else {
         text::scan_custom_title(&transcript, 0).0.map(|t| text::shorten(&t, 60)).unwrap_or_default()
     };
-    let name = if title.is_empty() { project.clone() } else { title.clone() };
+    let name = if title.is_empty() { project.clone() } else { title };
     if cfg.is_muted(&name) {
         std::process::exit(0);
     }
-
+    let base_msg = HookMsg { session_id: s("session_id"), cwd, transcript_path: transcript, ..Default::default() };
     let ids = Ids::new(&cfg);
+    Ctx { cfg, ids, v, name, project, wait, base_msg, start, limit }
+}
+
+fn print_and_exit(ctx: &Ctx, out: Option<Value>) -> ! {
+    if let Some(o) = out {
+        tell(&ctx.cfg, HookMsg { ev: "answered".into(), ..ctx.base_msg.clone() });
+        let mut so = std::io::stdout();
+        let _ = so.write_all(o.to_string().as_bytes());
+        let _ = so.flush();
+    }
+    std::process::exit(0);
+}
+
+/// PermissionRequest: Allow / Deny.
+pub fn run_permission() -> ! {
+    let ctx = prepare();
+    let tool = ctx.s("tool_name");
+    if tool.is_empty() || SKIP_TOOLS.contains(&tool.as_str()) {
+        std::process::exit(0);
+    }
     let id = new_id();
-    let detail = if cfg.send_details { details(&tool, v.get("tool_input").unwrap_or(&Value::Null)) } else { String::new() };
-    let req = request_json(&ids, &id, &name, &project, &tool, &detail, wait);
-
-    // status "waiting" in the tray program (or hook-only mode)
-    let base_msg = HookMsg {
-        session_id: s("session_id"),
-        cwd: cwd.clone(),
-        transcript_path: transcript.clone(),
-        ..Default::default()
-    };
-    tell(&cfg, HookMsg { ev: "request".into(), message: req["message"].as_str().unwrap_or("").into(), ..base_msg.clone() });
-
-    let answer = ask(&cfg, &ids, &id, &req, Duration::from_secs(wait));
-    let out = match answer.as_deref() {
+    let detail = if ctx.cfg.send_details { details(&tool, ctx.v.get("tool_input").unwrap_or(&Value::Null)) } else { String::new() };
+    let req = request_json(&ctx.ids, &id, &ctx.name, &ctx.project, &tool, &detail, ctx.wait);
+    tell(&ctx.cfg, HookMsg { ev: "request".into(), message: req["message"].as_str().unwrap_or("").into(), ..ctx.base_msg.clone() });
+    let answer = ask(&ctx, &id, &req, Duration::from_secs(ctx.wait), &|a| {
+        let a = a.to_ascii_lowercase();
+        a == "allow" || a == "deny"
+    });
+    let out = match answer.map(|a| a.to_ascii_lowercase()).as_deref() {
         Some("allow") => Some(json!({
             "hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}
         })),
@@ -103,13 +143,115 @@ pub fn run_permission() -> ! {
         })),
         _ => None,
     };
-    if let Some(o) = out {
-        tell(&cfg, HookMsg { ev: "answered".into(), ..base_msg });
-        let mut so = std::io::stdout();
-        let _ = so.write_all(o.to_string().as_bytes());
-        let _ = so.flush();
+    print_and_exit(&ctx, out)
+}
+
+/// PreToolUse on AskUserQuestion: one phone question per question, the
+/// answers go back to Claude as `updatedInput.answers`.
+pub fn run_question() -> ! {
+    let ctx = prepare();
+    if ctx.s("tool_name") != "AskUserQuestion" {
+        std::process::exit(0);
     }
-    std::process::exit(0);
+    let input = ctx.v.get("tool_input").cloned().unwrap_or(Value::Null);
+    let questions = input.get("questions").and_then(|q| q.as_array()).cloned().unwrap_or_default();
+    if questions.is_empty() {
+        std::process::exit(0);
+    }
+    // all questions together within the hook timeout
+    let total = (ctx.wait * questions.len() as u64).min(config::ANSWER_WAIT_MAX as u64);
+    ctx.allow_secs(total);
+    let deadline = Instant::now() + Duration::from_secs(total);
+    let mut answers = serde_json::Map::new();
+    for q in &questions {
+        let qtext = q.get("question").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let labels: Vec<String> = q
+            .get("options")
+            .and_then(|o| o.as_array())
+            .map(|a| a.iter().filter_map(|o| o.get("label").and_then(|l| l.as_str()).map(String::from)).collect())
+            .unwrap_or_default();
+        let multi = q.get("multiSelect").and_then(|m| m.as_bool()).unwrap_or(false);
+        let id = new_id();
+        let req = question_json(&ctx.ids, &id, &ctx.name, &ctx.project, q, ctx.wait);
+        tell(&ctx.cfg, HookMsg { ev: "request".into(), message: qtext.clone(), ..ctx.base_msg.clone() });
+        let left = deadline.saturating_duration_since(Instant::now());
+        let wait = left.min(Duration::from_secs(ctx.wait));
+        let answer = ask(&ctx, &id, &req, wait, &|a| parse_choice(a, &labels, multi).is_some());
+        match answer.and_then(|a| parse_choice(&a, &labels, multi)) {
+            Some(a) => {
+                answers.insert(qtext, Value::String(a));
+            }
+            // not answered: the questions appear on the PC as usual
+            None => std::process::exit(0),
+        }
+    }
+    let mut updated = input.clone();
+    if let Some(o) = updated.as_object_mut() {
+        o.insert("answers".into(), Value::Object(answers));
+    }
+    print_and_exit(
+        &ctx,
+        Some(json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow",
+                "permissionDecisionReason": i18n::c_reason_prefix().trim_end_matches([' ', ':']),
+                "updatedInput": updated
+            }
+        })),
+    )
+}
+
+/// Stop: "done – continue?". Continue / own instruction -> Claude goes on
+/// (`decision: block` + reason); Done or no answer -> Claude stops as usual.
+pub fn run_continue() -> ! {
+    let ctx = prepare();
+    let last = ctx.s("last_assistant_message");
+    let msg = if ctx.cfg.send_details { text::excerpt_tail(&last, 400) } else { text::first_sentence(&last) };
+    let id = new_id();
+    let req = continue_json(&ctx.ids, &id, &ctx.name, &ctx.project, &msg, ctx.wait);
+    tell(&ctx.cfg, HookMsg { ev: "request".into(), message: msg.clone(), ..ctx.base_msg.clone() });
+    let answer = ask(&ctx, &id, &req, Duration::from_secs(ctx.wait), &|a| parse_continue(a).is_some());
+    let out = match answer.and_then(|a| parse_continue(&a)) {
+        Some(Some(reason)) => Some(json!({"decision": "block", "reason": reason})),
+        _ => None,
+    };
+    print_and_exit(&ctx, out)
+}
+
+/// Phone answer to a question: "a<k>" = option k, "t:<text>" = number(s)
+/// ("2", "1,3") or an own answer. Multi-select answers: labels joined by ", ".
+pub fn parse_choice(a: &str, labels: &[String], multi: bool) -> Option<String> {
+    let a = a.trim();
+    if let Some(k) = a.strip_prefix('a').and_then(|k| k.parse::<usize>().ok()) {
+        return labels.get(k).cloned();
+    }
+    let t = a.strip_prefix("t:")?.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let nums: Vec<&str> = t.split([',', ';', ' ']).filter(|x| !x.is_empty()).collect();
+    let picked: Option<Vec<String>> = nums
+        .iter()
+        .map(|n| n.trim_end_matches(['.', ')']).parse::<usize>().ok().filter(|n| *n >= 1).and_then(|n| labels.get(n - 1).cloned()))
+        .collect();
+    match picked {
+        Some(p) if !p.is_empty() && (multi || p.len() == 1) => Some(p.join(", ")),
+        _ => Some(t.to_string()),
+    }
+}
+
+/// Phone answer to "continue?": Some(Some(reason)) = go on, Some(None) = done.
+pub fn parse_continue(a: &str) -> Option<Option<String>> {
+    let a = a.trim();
+    match a {
+        "continue" => Some(Some(i18n::c_reason_continue().to_string())),
+        "stop" => Some(None),
+        _ => {
+            let t = a.strip_prefix("t:")?.trim();
+            if t.is_empty() { None } else { Some(Some(format!("{}{t}", i18n::c_reason_prefix()))) }
+        }
+    }
 }
 
 /// Hands a status message to the tray program, or sends it in hook-only mode.
@@ -135,29 +277,115 @@ fn new_id() -> String {
     out
 }
 
-pub fn request_json(ids: &Ids, id: &str, name: &str, project: &str, tool: &str, detail: &str, wait_s: u64) -> Value {
-    let message = if detail.is_empty() { i18n::r_wants(tool) } else { format!("{tool}: {detail}") };
-    let pre = core::action_prefix(ids);
+fn base_json(kind: &str, id: &str, name: &str, project: &str, title: String, message: String, wait_s: u64, actions: Vec<Value>) -> Value {
     json!({
-        "kind": "permission",
+        "kind": kind,
         "id": id,
         "name": name,
         "project": project,
-        "tool": tool,
-        "detail": detail,
-        "title": format!("🔐 {name}: {}", i18n::r_title()),
+        "title": title,
         "message": message,
         "tag": format!("claude-req-{id}"),
         "expires": core::now_secs() + wait_s,
-        "actions": [
-            {"action": format!("{pre}{id}|allow"), "title": i18n::r_allow()},
-            {"action": format!("{pre}{id}|deny"), "title": i18n::r_deny()},
-        ],
+        "actions": actions,
     })
 }
 
-/// Publishes the request and waits for the answer. None = no (valid) answer.
-fn ask(cfg: &Config, ids: &Ids, id: &str, req: &Value, wait: Duration) -> Option<String> {
+/// Text-input button (Android + iOS: `behavior: textInput`).
+fn reply_action(pre: &str, id: &str, title: &str, hint: &str) -> Value {
+    json!({
+        "action": format!("{pre}{id}|reply"),
+        "title": title,
+        "behavior": "textInput",
+        "textInputButtonTitle": title.trim_end_matches([' ', '…']),
+        "textInputPlaceholder": hint,
+    })
+}
+
+pub fn request_json(ids: &Ids, id: &str, name: &str, project: &str, tool: &str, detail: &str, wait_s: u64) -> Value {
+    let message = if detail.is_empty() { i18n::r_wants(tool) } else { format!("{tool}: {detail}") };
+    let pre = core::action_prefix(ids);
+    let mut v = base_json(
+        "permission",
+        id,
+        name,
+        project,
+        format!("🔐 {name}: {}", i18n::r_title()),
+        message,
+        wait_s,
+        vec![
+            json!({"action": format!("{pre}{id}|allow"), "title": i18n::r_allow()}),
+            json!({"action": format!("{pre}{id}|deny"), "title": i18n::r_deny()}),
+        ],
+    );
+    v["tool"] = json!(tool);
+    v["detail"] = json!(detail);
+    v
+}
+
+/// One AskUserQuestion question. Up to 3 single-choice options: one button
+/// each (Android shows at most 3). Otherwise: the first 2 options as buttons
+/// (single choice) plus a text reply for number(s) or an own answer.
+pub fn question_json(ids: &Ids, id: &str, name: &str, project: &str, q: &Value, wait_s: u64) -> Value {
+    let s = |k: &str| q.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let header = s("header");
+    let multi = q.get("multiSelect").and_then(|m| m.as_bool()).unwrap_or(false);
+    let opts: Vec<(String, String)> = q
+        .get("options")
+        .and_then(|o| o.as_array())
+        .map(|a| {
+            a.iter()
+                .map(|o| {
+                    let g = |k: &str| o.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    (g("label"), g("description"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut message = text::excerpt(&s("question"), 300);
+    for (i, (label, desc)) in opts.iter().enumerate() {
+        message.push_str(&format!("\n{}) {}", i + 1, text::shorten(&text::clean_message(label), 60)));
+        let d = text::shorten(&text::clean_message(desc), 80);
+        if !d.is_empty() {
+            message.push_str(&format!(" – {d}"));
+        }
+    }
+    let pre = core::action_prefix(ids);
+    let button = |i: usize| json!({"action": format!("{pre}{id}|a{i}"), "title": text::shorten(&text::clean_message(&opts[i].0), 30)});
+    let actions: Vec<Value> = if !multi && !opts.is_empty() && opts.len() <= 3 {
+        (0..opts.len()).map(button).collect()
+    } else {
+        let mut a: Vec<Value> = if multi { vec![] } else { (0..opts.len().min(2)).map(button).collect() };
+        a.push(reply_action(&pre, id, i18n::q_reply(), i18n::q_reply_hint()));
+        a
+    };
+    let head = if header.trim().is_empty() { i18n::q_title().to_string() } else { text::shorten(&text::clean_message(&header), 30) };
+    let mut v = base_json("question", id, name, project, format!("❓ {name}: {head}"), message, wait_s, actions);
+    v["multi"] = json!(multi);
+    v
+}
+
+pub fn continue_json(ids: &Ids, id: &str, name: &str, project: &str, msg: &str, wait_s: u64) -> Value {
+    let pre = core::action_prefix(ids);
+    base_json(
+        "continue",
+        id,
+        name,
+        project,
+        format!("💬 {name}: {}", i18n::c_title()),
+        if msg.is_empty() { i18n::c_title().to_string() } else { msg.to_string() },
+        wait_s,
+        vec![
+            json!({"action": format!("{pre}{id}|continue"), "title": i18n::c_continue()}),
+            reply_action(&pre, id, i18n::c_reply(), i18n::c_reply_hint()),
+            json!({"action": format!("{pre}{id}|stop"), "title": i18n::c_stop()}),
+        ],
+    )
+}
+
+/// Publishes the request and waits for an answer `accept` likes. None = no answer.
+fn ask(ctx: &Ctx, id: &str, req: &Value, wait: Duration, accept: &dyn Fn(&str) -> bool) -> Option<String> {
+    let (cfg, ids) = (&ctx.cfg, &ctx.ids);
     let deadline = Instant::now() + wait;
     let mut o = MqttOptions::new(format!("claude-notify-mqtt-{}-req-{}", ids.node, std::process::id()), cfg.host.trim(), cfg.port);
     o.set_keep_alive(Duration::from_secs(20));
@@ -176,7 +404,7 @@ fn ask(cfg: &Config, ids: &Ids, id: &str, req: &Value, wait: Duration) -> Option
     let mut last_cfg_check = Instant::now();
     let mut connect_errors = 0;
     while Instant::now() < deadline {
-        // away switched off (back at the PC): stop waiting, the dialog appears
+        // away switched off (back at the PC): stop waiting
         if last_cfg_check.elapsed() > Duration::from_secs(1) {
             last_cfg_check = Instant::now();
             let c = config::load();
@@ -200,8 +428,8 @@ fn ask(cfg: &Config, ids: &Ids, id: &str, req: &Value, wait: Duration) -> Option
             }
             Ok(Ok(Event::Incoming(Packet::Publish(p)))) => {
                 if p.topic == answer_topic {
-                    let a = String::from_utf8_lossy(&p.payload).trim().to_ascii_lowercase();
-                    if a == "allow" || a == "deny" {
+                    let a = String::from_utf8_lossy(&p.payload).trim().to_string();
+                    if accept(&a) {
                         answer = Some(a);
                         break;
                     }
@@ -209,7 +437,7 @@ fn ask(cfg: &Config, ids: &Ids, id: &str, req: &Value, wait: Duration) -> Option
             }
             Ok(Ok(_)) => {}
             Ok(Err(_)) => {
-                // broker unreachable: give up early so the PC dialog isn't delayed for nothing
+                // broker unreachable: give up early so the PC isn't delayed for nothing
                 connect_errors += 1;
                 if !published && connect_errors >= 3 {
                     return None;
@@ -360,5 +588,49 @@ mod tests {
         let id = new_id();
         assert_eq!(id.len(), 32);
         assert_ne!(id, new_id());
+    }
+
+    fn ids() -> Ids {
+        Ids { node: "pc".into(), pc: "PC".into(), base: "b/pc".into(), discovery_prefix: "homeassistant".into() }
+    }
+
+    #[test]
+    fn question_buttons_and_reply() {
+        let q3 = json!({"question": "Which DB?", "header": "DB", "multiSelect": false,
+            "options": [{"label": "SQLite", "description": "file"}, {"label": "Postgres"}, {"label": "None"}]});
+        let r = question_json(&ids(), "q1", "proj", "proj", &q3, 300);
+        assert_eq!(r["kind"], "question");
+        assert_eq!(r["actions"].as_array().unwrap().len(), 3);
+        assert_eq!(r["actions"][1]["action"], "CLNM|pc|q1|a1");
+        assert!(r["message"].as_str().unwrap().contains("1) SQLite – file"));
+        let q4 = json!({"question": "Pick", "options": [{"label": "A"}, {"label": "B"}, {"label": "C"}, {"label": "D"}]});
+        let r = question_json(&ids(), "q2", "p", "p", &q4, 300);
+        let a = r["actions"].as_array().unwrap();
+        assert_eq!(a.len(), 3);
+        assert_eq!(a[2]["action"], "CLNM|pc|q2|reply");
+        assert_eq!(a[2]["behavior"], "textInput");
+        let qm = json!({"question": "Pick", "multiSelect": true, "options": [{"label": "A"}, {"label": "B"}]});
+        let r = question_json(&ids(), "q3", "p", "p", &qm, 300);
+        assert_eq!(r["actions"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn parses_answers() {
+        let l: Vec<String> = ["A", "B", "C", "D"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(parse_choice("a2", &l, false).as_deref(), Some("C"));
+        assert_eq!(parse_choice("a9", &l, false), None);
+        assert_eq!(parse_choice("t: 4", &l, false).as_deref(), Some("D"));
+        assert_eq!(parse_choice("t:1, 3", &l, true).as_deref(), Some("A, C"));
+        assert_eq!(parse_choice("t:1, 3", &l, false).as_deref(), Some("1, 3"));
+        assert_eq!(parse_choice("t:lieber Redis", &l, false).as_deref(), Some("lieber Redis"));
+        assert_eq!(parse_choice("t: ", &l, false), None);
+        assert_eq!(parse_choice("allow", &l, false), None);
+        assert_eq!(parse_continue("stop"), Some(None));
+        assert!(parse_continue("continue").unwrap().is_some());
+        assert!(parse_continue("t:mach die Tests").unwrap().unwrap().ends_with("mach die Tests"));
+        assert_eq!(parse_continue("t:"), None);
+        let r = continue_json(&ids(), "c1", "p", "p", "", 300);
+        assert_eq!(r["actions"].as_array().unwrap().len(), 3);
+        assert_eq!(r["actions"][0]["action"], "CLNM|pc|c1|continue");
     }
 }

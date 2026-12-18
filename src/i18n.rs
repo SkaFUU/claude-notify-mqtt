@@ -100,20 +100,31 @@ tr! {
     e_sw_done = "Meldung bei fertig", "Notify when done";
     e_min = "fertig ab Minuten", "Done after minutes";
     e_update = "Programm", "Program";
-    e_sw_away = "Abwesend (Freigaben am Handy)", "Away (permissions on the phone)";
+    e_sw_away = "Abwesend (Antworten am Handy)", "Away (answer on the phone)";
+    // questions (AskUserQuestion) and "continue?" after a finished turn
+    q_title = "Frage", "Question";
+    q_reply = "Antworten …", "Reply …";
+    q_reply_hint = "Nummer(n) oder eigene Antwort", "Number(s) or your own answer";
+    c_title = "fertig – weiter?", "done – continue?";
+    c_continue = "Weiter", "Continue";
+    c_stop = "Fertig", "Done";
+    c_reply = "Anweisung …", "Instruction …";
+    c_reply_hint = "Was soll Claude als Nächstes tun?", "What should Claude do next?";
+    c_reason_continue = "Antwort vom Handy: Mach mit dem nächsten sinnvollen Schritt weiter, den du vorgeschlagen hast.", "Answer from the phone: continue with the next sensible step you suggested.";
+    c_reason_prefix = "Antwort vom Handy: ", "Answer from the phone: ";
     // answering from the phone
     r_title = "Freigabe?", "permission?";
     r_allow = "Erlauben", "Allow";
     r_deny = "Ablehnen", "Deny";
     r_denied_msg = "Am Handy abgelehnt (Claude Notify MQTT).", "Denied on the phone (Claude Notify MQTT).";
     m_remote = "Vom Handy antworten", "Answer from the phone";
-    m_remote_on = "Einschalten (Freigaben ans Handy, wenn abwesend)", "Switch on (permissions to the phone while away)";
+    m_remote_on = "Einschalten (Fragen ans Handy, wenn abwesend)", "Switch on (questions to the phone while away)";
     m_remote_away = "Abwesend", "Away";
     m_remote_details = "Befehl / Dateiname mitsenden", "Include command / file name";
     m_remote_idle_hdr = "Automatisch abwesend nach:", "Away automatically after:";
     m_remote_idle_off = "nie", "never";
     m_remote_automation = "HA-Automatisierung für Antworten kopieren", "Copy HA automation for answers";
-    m_remote_info = "Ein: Claude-Freigaben warten bei „Abwesend“ bis zu 5 min auf eine Antwort vom Handy, danach erscheint der normale Dialog am PC.\n\nIn Home Assistant braucht es dafür die Automatisierung „für Antworten“ (Menü: Vom Handy antworten → HA-Automatisierung kopieren).\n\nDer Hook wurde in die Claude-Einstellungen eingetragen; er wirkt in neuen Claude-Sessions.", "On: while \"Away\", Claude permission requests wait up to 5 min for an answer from the phone, then the normal dialog appears on the PC.\n\nHome Assistant needs the automation \"for answers\" (menu: Answer from the phone → Copy HA automation).\n\nThe hook was added to the Claude settings; it works in new Claude sessions.";
+    m_remote_info = "Ein: Bei „Abwesend“ kommen Freigaben, Auswahlfragen und „fertig – weiter?“ aufs Handy. Claude wartet bis zu 5 min auf eine Antwort, danach erscheint der normale Dialog am PC.\n\nIn Home Assistant braucht es dafür die Automatisierung „für Antworten“ (Menü: Vom Handy antworten → HA-Automatisierung kopieren).\n\nDer Hook wurde in die Claude-Einstellungen eingetragen; er wirkt in neuen Claude-Sessions.", "On: while \"Away\", permission requests, choice questions and \"done – continue?\" go to the phone. Claude waits up to 5 min for an answer, then the normal dialog appears on the PC.\n\nHome Assistant needs the automation \"for answers\" (menu: Answer from the phone → Copy HA automation).\n\nThe hook was added to the Claude settings; it works in new Claude sessions.";
 }
 
 pub fn r_wants(tool: &str) -> String {

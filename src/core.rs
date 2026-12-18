@@ -247,7 +247,9 @@ impl Core {
                 self.set_status(&mut v, ids, "done", &project, &txt, &short_sid, secs.map(|s| s / 60));
                 // unknown duration (program started mid-task) counts as long enough
                 let long_enough = secs.is_none_or(|s| s >= cfg.done_min as u64 * 60);
-                if cfg.enabled && cfg.notify_done && long_enough {
+                // away with answering from the phone: the "continue?" question is the push
+                let asks = cfg.remote_answer && cfg.away;
+                if cfg.enabled && cfg.notify_done && long_enough && !asks {
                     v.push(self.event("done", ids));
                 }
             }
@@ -426,14 +428,14 @@ pub fn answer_automation_yaml(ids: &Ids) -> String {
     let (alias, desc, phone_hint, phone) = if de {
         (
             "Claude Code → Handy (Antworten)",
-            "Freigaben von Claude Code am Handy erlauben oder ablehnen",
+            "Claude Code am Handy beantworten: Freigaben, Auswahlfragen, weiter? (Claude Notify MQTT 0.6)",
             "# notify.mobile_app_DEIN_HANDY ersetzen (2×)",
             "notify.mobile_app_DEIN_HANDY",
         )
     } else {
         (
             "Claude Code → phone (answers)",
-            "Allow or deny Claude Code permission requests on the phone",
+            "Answer Claude Code on the phone: permissions, choice questions, continue? (Claude Notify MQTT 0.6)",
             "# replace notify.mobile_app_YOUR_PHONE (2×)",
             "notify.mobile_app_YOUR_PHONE",
         )
@@ -456,7 +458,7 @@ actions:\n\
 \x20     - conditions:\n\
 \x20         - condition: trigger\n\
 \x20           id: request\n\
-\x20         - \"{{{{ trigger.payload_json.kind == 'permission' }}}}\"\n\
+\x20         - \"{{{{ trigger.payload_json.kind != 'closed' }}}}\"\n\
 \x20       sequence:\n\
 \x20         - action: {phone}\n\
 \x20           data:\n\
@@ -483,7 +485,8 @@ actions:\n\
 \x20         - action: mqtt.publish\n\
 \x20           data:\n\
 \x20             topic: \"{b}/answer/{{{{ trigger.event.data.action.split('|')[2] }}}}\"\n\
-\x20             payload: \"{{{{ trigger.event.data.action.split('|')[3] }}}}\"\n",
+\x20             payload: >-\n\
+\x20               {{% set a = trigger.event.data.action.split('|')[3] %}}{{{{ 't:' ~ (trigger.event.data.reply_text | default('')) if a == 'reply' else a }}}}\n",
         prefix = action_prefix(ids),
     )
 }

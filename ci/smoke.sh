@@ -45,6 +45,9 @@ grep -q 'event .*"project":"my-project".*"text":"Smoke test finished."' "$LOG" |
 PJ='{"session_id":"s2","cwd":"/tmp/my-project","tool_name":"Bash","tool_input":{"command":"ls"}}'
 "$BIN" config set remote_answer=true away=false answer_wait_s=30 > /dev/null
 [ -z "$(echo "$PJ" | "$BIN" hook permission)" ] || fail "permission hook answered while not away"
+QJ='{"session_id":"s2","cwd":"/tmp/my-project","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Q?","header":"H","multiSelect":false,"options":[{"label":"A","description":""},{"label":"B","description":""}]}]}}'
+[ -z "$(echo "$QJ" | "$BIN" hook question)" ] || fail "question hook answered while not away"
+[ -z "$(echo '{"session_id":"s2","cwd":"/tmp/my-project","last_assistant_message":"x"}' | "$BIN" hook continue)" ] || fail "continue hook answered while not away"
 "$BIN" config set away=true > /dev/null
 echo "$PJ" | "$BIN" hook permission > "$WORK/perm.txt" &
 PPID2=$!
