@@ -421,7 +421,11 @@ fn automation_yaml_lang(ids: &Ids, de: bool) -> String {
                title: \"{{{{ trigger.to_state.attributes.title }}}}\"\n      \
                message: \"{{{{ trigger.to_state.attributes.message }}}}\"\n      \
                data:\n        \
-                 tag: \"claude-{{{{ trigger.to_state.attributes.project }}}}\"\n"
+                 tag: \"claude-{{{{ trigger.to_state.attributes.project }}}}\"\n        \
+                 priority: high\n        \
+                 ttl: 0\n        \
+                 push:\n          \
+                   interruption-level: time-sensitive\n"
     )
 }
 
@@ -474,6 +478,10 @@ actions:\n\
 \x20             data:\n\
 \x20               tag: \"{{{{ trigger.payload_json.tag }}}}\"\n\
 \x20               actions: \"{{{{ trigger.payload_json.actions }}}}\"\n\
+\x20               priority: high\n\
+\x20               ttl: 0\n\
+\x20               push:\n\
+\x20                 interruption-level: time-sensitive\n\
 \x20     - conditions:\n\
 \x20         - condition: trigger\n\
 \x20           id: request\n\

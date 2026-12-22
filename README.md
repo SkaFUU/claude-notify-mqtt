@@ -166,6 +166,10 @@ actions:
       message: "{{ trigger.to_state.attributes.message }}"
       data:
         tag: "claude-{{ trigger.to_state.attributes.project }}"
+        priority: high
+        ttl: 0
+        push:
+          interruption-level: time-sensitive
 ```
 
 `tag` makes a newer notification of the same project replace the older one.
@@ -224,6 +228,10 @@ actions:
               data:
                 tag: "{{ trigger.payload_json.tag }}"
                 actions: "{{ trigger.payload_json.actions }}"
+                priority: high
+                ttl: 0
+                push:
+                  interruption-level: time-sensitive
       - conditions:
           - condition: trigger
             id: request
